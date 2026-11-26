@@ -1,0 +1,20 @@
+{
+  "blob": {
+    "envFile": "~/vercel-env-backup/eaglefox31s-projects/trigenys-insight.production.env"
+  },
+  "neon": {
+    "projectId": "little-hall-51748511",
+    "branchId": "br-gentle-butterfly-b1z9ve9k",
+    "database": "trigenys_insight"
+  },
+  "r2": {
+    "accountId": "28007ba3301ed34cfeb04c2a19b68e9f",
+    "bucket": "trigenys-insight-media",
+    "wranglerConfig": [
+      "~/AppData/Roaming/xdg.config/.wrangler/config/default.toml",
+      "~/.config/.wrangler/config/default.toml",
+      "~/Library/Preferences/.wrangler/config/default.toml",
+      "~/.wrangler/config/default.toml"
+    ]
+  }
+}

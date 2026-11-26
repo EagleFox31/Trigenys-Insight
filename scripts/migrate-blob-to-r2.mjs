@@ -1,16 +1,20 @@
 #!/usr/bin/env node
-// Copies Vercel Blob media objects to an S3-compatible bucket (Cloudflare R2) under the
-// keys the S3 adapter reads (`media/<filename>` from the media table).
+// Copies Vercel Blob media objects to Cloudflare R2 under the keys the S3 adapter reads
+// (`media/<filename>` from the media table).
 // Idempotent: objects already present with the same size are skipped.
 // Dry run by default; pass --apply to copy. --apply requires the database, because
 // object keys and the choice between re-uploaded copies come from the media rows.
 //
-//   node --env-file=.env.migration scripts/migrate-blob-to-r2.mjs [--apply] [--prefix=media/] [--concurrency=4]
+//   node scripts/migrate-blob-to-r2.mjs [--apply] [--prefix=media/] [--concurrency=4]
 //
-// Env: BLOB_READ_WRITE_TOKEN, S3_BUCKET, S3_ENDPOINT, S3_ACCESS_KEY_ID,
-//      S3_SECRET_ACCESS_KEY, S3_REGION (default auto),
-//      DATABASE_URL_UNPOOLED (preferred) or DATABASE_URL. Secrets are never printed.
+// Access is resolved automatically from what the machine already has (see
+// scripts/migration.config.json): the Blob token from the Vercel env backup, the direct
+// database URL from neonctl, and R2 through its REST API with the `wrangler login` OAuth
+// token (falling back to `wrangler r2 object`). Environment variables override each source:
+// BLOB_READ_WRITE_TOKEN, DATABASE_URL_UNPOOLED, CLOUDFLARE_API_TOKEN, or S3_BUCKET,
+// S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY for the S3 API. Secrets are never printed.
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import fs from 'node:fs'
 import pg from 'pg'
 import {
   listBlobs,
@@ -19,12 +23,15 @@ import {
   migrateBlobs,
   parseArgs,
   planCopies,
-  requireEnv,
+  s3Target,
 } from './lib/mediaMigration.mjs'
+import { globalCLI, resolveMigrationAccess } from './lib/migrationAccess.mjs'
+import { fallbackTarget, r2RestTarget, wranglerTarget } from './lib/migrationTargets.mjs'
 
-async function loadReferences(env) {
-  const connectionString = env.DATABASE_URL_UNPOOLED?.trim() || env.DATABASE_URL?.trim()
-  if (!connectionString) return { refs: null, reason: 'no DATABASE_URL_UNPOOLED or DATABASE_URL' }
+const CONFIG = new URL('./migration.config.json', import.meta.url)
+
+async function loadReferences(connectionString) {
+  if (!connectionString) return { refs: null, reason: 'no database URL' }
   const client = new pg.Client({ connectionString })
   try {
     await client.connect()
@@ -37,24 +44,54 @@ async function loadReferences(env) {
   }
 }
 
+function makeTarget(env, spec, wrangler) {
+  if (spec.kind === 's3') {
+    if (!env.S3_BUCKET?.trim()) throw new Error('S3_BUCKET is required with S3 access keys')
+    const client = new S3Client({
+      region: env.S3_REGION?.trim() || 'auto',
+      ...(env.S3_ENDPOINT?.trim() ? { endpoint: env.S3_ENDPOINT.trim() } : {}),
+      credentials: {
+        accessKeyId: env.S3_ACCESS_KEY_ID.trim(),
+        secretAccessKey: env.S3_SECRET_ACCESS_KEY.trim(),
+      },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    })
+    const target = s3Target({
+      client,
+      commands: { HeadObjectCommand, PutObjectCommand },
+      bucket: env.S3_BUCKET.trim(),
+    })
+    return { kind: 's3', ...target }
+  }
+  return fallbackTarget(
+    r2RestTarget(spec),
+    () => wranglerTarget({ bucket: spec.bucket, run: wrangler }),
+    (error) => console.log(`${error.message}; falling back to wrangler r2 object`),
+  )
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
   const env = process.env
-  requireEnv(env, ['BLOB_READ_WRITE_TOKEN', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'])
-  const db = await loadReferences(env)
-  if (opts.apply && db.refs === null) throw new Error(`--apply needs the database: ${db.reason}`)
-  const client = new S3Client({
-    region: env.S3_REGION?.trim() || 'auto',
-    ...(env.S3_ENDPOINT?.trim() ? { endpoint: env.S3_ENDPOINT.trim() } : {}),
-    credentials: {
-      accessKeyId: env.S3_ACCESS_KEY_ID.trim(),
-      secretAccessKey: env.S3_SECRET_ACCESS_KEY.trim(),
+  const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'))
+  const wrangler = globalCLI('wrangler')
+  const access = await resolveMigrationAccess({
+    env,
+    config,
+    deps: {
+      readFile: (file) => fs.readFileSync(file, 'utf8'),
+      neonctl: globalCLI('neonctl'),
+      refreshWrangler: () => wrangler(['whoami'], { stdio: 'ignore' }),
     },
-    requestChecksumCalculation: 'WHEN_REQUIRED',
-    responseChecksumValidation: 'WHEN_REQUIRED',
+  }).catch((error) => {
+    throw new Error(`access: ${error.message}`)
   })
+  const db = await loadReferences(access.databaseURL || env.DATABASE_URL?.trim())
+  if (opts.apply && db.refs === null) throw new Error(`--apply needs the database: ${db.reason}`)
+  const target = makeTarget(env, access.target, wrangler)
   const blobs = []
-  for await (const blob of listBlobs({ token: env.BLOB_READ_WRITE_TOKEN.trim(), prefix: opts.prefix }))
+  for await (const blob of listBlobs({ token: access.blobToken, prefix: opts.prefix }))
     blobs.push(blob)
   const plan = planCopies(blobs, db.refs, opts.prefix)
   console.log(
@@ -71,13 +108,16 @@ async function main() {
       unreferenced: plan.unreferenced,
     }),
   )
-  for (const item of plan.arbitrate) console.log(`to arbitrate (${item.reason}): ${item.key} [${item.candidates.length}]`)
-  for (const item of plan.missing) console.log(`missing (${item.reason}): id=${item.id} ${item.column}`)
+  for (const item of plan.arbitrate)
+    console.log(`to arbitrate (${item.reason}): ${item.key} [${item.candidates.length}]`)
+  for (const item of plan.missing)
+    console.log(`missing (${item.reason}): id=${item.id} ${item.column}`)
+  // One request before the pool, so a refused credential stops here instead of per object.
+  await target.size(`${opts.prefix}.migration-probe`)
+  console.log(`target: ${target.kind}`)
   const summary = await migrateBlobs({
     items: plan.copies,
-    client,
-    commands: { HeadObjectCommand, PutObjectCommand },
-    bucket: env.S3_BUCKET.trim(),
+    target,
     apply: opts.apply,
     concurrency: opts.concurrency,
     log: (line) => console.log(line),

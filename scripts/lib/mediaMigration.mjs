@@ -126,7 +126,12 @@ export function mediaReferences(rows, urlColumns) {
       const url = row[column]
       if (!normalizeBlobURL(url)) continue
       const filename = row[filenameColumnFor(column)]
-      refs.push({ id: row.id, column, url, filename: typeof filename === 'string' && filename ? filename : null })
+      refs.push({
+        id: row.id,
+        column,
+        url,
+        filename: typeof filename === 'string' && filename ? filename : null,
+      })
     }
   }
   return refs
@@ -172,7 +177,11 @@ export function planCopies(blobs, refs, prefix = 'media/') {
     if (!blob) {
       const group = byPathname.get(key) ?? []
       if (group.length > 1) {
-        arbitrate.push({ key, candidates: group.map((item) => item.url), reason: 'referenced URL not listed' })
+        arbitrate.push({
+          key,
+          candidates: group.map((item) => item.url),
+          reason: 'referenced URL not listed',
+        })
         conflicted.add(key)
         continue
       }
@@ -184,7 +193,11 @@ export function planCopies(blobs, refs, prefix = 'media/') {
     }
     const previous = chosen.get(key)
     if (previous && previous !== blob) {
-      arbitrate.push({ key, candidates: [previous.url, blob.url], reason: 'conflicting references' })
+      arbitrate.push({
+        key,
+        candidates: [previous.url, blob.url],
+        reason: 'conflicting references',
+      })
       conflicted.add(key)
       continue
     }
@@ -192,12 +205,45 @@ export function planCopies(blobs, refs, prefix = 'media/') {
   }
   for (const [key, blob] of chosen) if (!conflicted.has(key)) copies.push({ key, blob })
   const used = new Set(copies.map((item) => item.blob))
-  return { copies, arbitrate, missing, unreferenced: blobs.filter((blob) => !used.has(blob)).length }
+  return {
+    copies,
+    arbitrate,
+    missing,
+    unreferenced: blobs.filter((blob) => !used.has(blob)).length,
+  }
 }
 
-// Copies planned items ({ key, blob }) to the bucket. Idempotent per key.
+// S3 target ({ size, put }) over an AWS SDK client.
+export function s3Target({ client, commands, bucket }) {
+  const { HeadObjectCommand, PutObjectCommand } = commands
+  return {
+    size: (key) => headObjectSize(client, HeadObjectCommand, bucket, key),
+    put: ({ key, body, contentType, cacheControl }) =>
+      client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: body,
+          ContentLength: body.length,
+          ContentType: contentType,
+          CacheControl: cacheControl,
+        }),
+      ),
+  }
+}
+
+export const MEDIA_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+
+// Copies planned items ({ key, blob }) to a target exposing size(key) -> bytes | null and
+// put({ key, body, contentType, cacheControl }). Idempotent per key. For compatibility,
+// an S3 client, its commands and a bucket may be passed instead of a target.
+/**
+ * @param {{ items: any[], apply: boolean, target?: any, client?: any, commands?: any, bucket?: string,
+ *   concurrency?: number, fetchImpl?: typeof fetch, log?: (line: string) => void }} options
+ */
 export async function migrateBlobs({
   items,
+  target,
   client,
   commands,
   bucket,
@@ -206,12 +252,12 @@ export async function migrateBlobs({
   fetchImpl = fetch,
   log = () => {},
 }) {
-  const { HeadObjectCommand, PutObjectCommand } = commands
+  const store = target ?? s3Target({ client, commands, bucket })
   const summary = { total: 0, skipped: 0, copied: 0, planned: 0, failed: 0, bytes: 0 }
   await runPool(items, concurrency, async ({ key, blob }) => {
     summary.total++
     try {
-      const action = planObject(blob, await headObjectSize(client, HeadObjectCommand, bucket, key))
+      const action = planObject(blob, await store.size(key))
       if (action === 'skip') {
         summary.skipped++
         return
@@ -226,16 +272,12 @@ export async function migrateBlobs({
       if (!response.ok) throw new Error(`download HTTP ${response.status}`)
       const body = Buffer.from(await response.arrayBuffer())
       if (body.length !== Number(blob.size)) throw new Error('downloaded size mismatch')
-      await client.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          Body: body,
-          ContentLength: body.length,
-          ContentType: response.headers.get('content-type') ?? 'application/octet-stream',
-          CacheControl: 'public, max-age=31536000, immutable',
-        }),
-      )
+      await store.put({
+        key,
+        body,
+        contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+        cacheControl: MEDIA_CACHE_CONTROL,
+      })
       summary.copied++
       summary.bytes += body.length
       log(`${action === 'copy' ? 'copied' : 'replaced'}: ${key}`)

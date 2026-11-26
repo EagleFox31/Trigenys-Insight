@@ -7,9 +7,21 @@
 //
 //   node --env-file=.env scripts/rewrite-blob-media-urls.mjs [--apply]
 //
-// Env: DATABASE_URL_UNPOOLED (preferred) or DATABASE_URL. Never printed.
+// Database: DATABASE_URL_UNPOOLED (preferred) or DATABASE_URL, otherwise the direct
+// connection string from neonctl for the branch in scripts/migration.config.json. Never printed.
+import fs from 'node:fs'
 import pg from 'pg'
 import { loadMediaRows, planURLRewrites, quoteIdent } from './lib/mediaMigration.mjs'
+import { globalCLI, neonConnectionString } from './lib/migrationAccess.mjs'
+
+function databaseURL(env) {
+  const fromEnv = env.DATABASE_URL_UNPOOLED?.trim() || env.DATABASE_URL?.trim()
+  if (fromEnv) return fromEnv
+  const config = JSON.parse(
+    fs.readFileSync(new URL('./migration.config.json', import.meta.url), 'utf8'),
+  )
+  return neonConnectionString({ run: globalCLI('neonctl'), ...config.neon })
+}
 
 const TABLE = 'media'
 
@@ -18,8 +30,7 @@ async function main() {
   const unknown = args.filter((arg) => arg !== '--apply' && arg !== '--dry-run')
   if (unknown.length) throw new Error(`Unknown argument: ${unknown.join(' ')}`)
   const apply = args.includes('--apply')
-  const connectionString = process.env.DATABASE_URL_UNPOOLED?.trim() || process.env.DATABASE_URL?.trim()
-  if (!connectionString) throw new Error('Missing environment variable: DATABASE_URL_UNPOOLED or DATABASE_URL')
+  const connectionString = databaseURL(process.env)
   const client = new pg.Client({ connectionString })
   await client.connect()
   try {
@@ -31,7 +42,8 @@ async function main() {
     )
     for (const item of unmapped) console.log(`unmapped: id=${item.id} ${item.column}`)
     if (!apply) {
-      for (const item of updates.slice(0, 20)) console.log(`id=${item.id} ${item.column} -> ${item.to}`)
+      for (const item of updates.slice(0, 20))
+        console.log(`id=${item.id} ${item.column} -> ${item.to}`)
       if (updates.length) console.log('Re-run with --apply to write.')
       return
     }

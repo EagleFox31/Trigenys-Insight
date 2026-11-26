@@ -43,27 +43,33 @@ The final audit returned 131 foreign keys, 406 indexes, 122 unique indexes, and 
 
 The application selects the media adapter from the environment: `S3_BUCKET` enables `@payloadcms/storage-s3`; otherwise `BLOB_READ_WRITE_TOKEN` keeps Vercel Blob. The S3 adapter reads `media/<filename>`, where `filename` is the value stored on the media record; with `addRandomSuffix`, Blob URLs of image sizes carry an extra suffix, so the copy derives each key from the database rather than from the Blob URL. With S3, files are streamed by Payload from `/api/media/file/<filename>` (`disablePayloadAccessControl: false`), and Buffer receives the absolute `https://insight.trigenys.com/api/media/file/...` URL.
 
-Prerequisites (owner approval required): an R2 bucket and an R2 API token scoped to that bucket with object read and write. No public bucket domain or DNS change is needed.
+Prerequisites (owner approval required): an R2 bucket. No public bucket domain, DNS change or R2 access key is needed.
 
-1. Copy objects. Dry run first, then apply. Objects already present with the same size are skipped, so the command can be re-run safely.
+Access is resolved automatically from what the machine already has; no secret is written by hand. The non-secret sources are declared in `scripts/migration.config.json`:
+
+- `BLOB_READ_WRITE_TOKEN`: read from the Vercel env backup (`blob.envFile`).
+- Database: the direct (non-pooled) connection string returned by an authenticated `neonctl connection-string` for `neon.branchId`; a pooled string is refused.
+- R2: the Cloudflare REST API (`/accounts/<id>/r2/buckets/<bucket>/objects/<key>`) with the `wrangler login` OAuth token, read from the first existing `r2.wranglerConfig` path and refreshed with `wrangler whoami` when expired. If the API refuses the token, the script switches to `wrangler r2 object get|put --remote`.
+
+Environment variables override each source: `BLOB_READ_WRITE_TOKEN`, `DATABASE_URL_UNPOOLED`, `CLOUDFLARE_API_TOKEN`, or `S3_BUCKET`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` to use the S3 API. Resolved values are never printed; errors name the source only.
+
+1. Copy objects. Dry run first, then apply. Objects already present with the same size are skipped, so the command can be re-run safely; a second `--apply` must report `copied: 0`.
 
    ```bash
-   node --env-file=.env.migration scripts/migrate-blob-to-r2.mjs
-   node --env-file=.env.migration scripts/migrate-blob-to-r2.mjs --apply
+   node scripts/migrate-blob-to-r2.mjs
+   node scripts/migrate-blob-to-r2.mjs --apply
    ```
-
-   `.env.migration` (ignored by Git through `.env.*`) holds `BLOB_READ_WRITE_TOKEN`, the `S3_*` variables and `DATABASE_URL_UNPOOLED`. A second `--apply` must report `copied: 0`.
 
    Object keys come from the media table: each Blob URL stored in `url` or `sizes_*_url` is copied to `media/<filename>` from the matching `filename` or `sizes_*_filename` column. The Blob listing `pathname` is not a valid key: it omits the random suffix, and re-uploads of the same file share it. When several Blob objects share a pathname, only the one the database references is copied; unreferenced objects are counted and left in Blob. Without a reachable database the dry run falls back to listing pathnames, lists shared pathnames as "to arbitrate" without choosing, and `--apply` refuses to run. The command exits non-zero while any path is to arbitrate or any reference has no object.
 
 2. Rewrite stored URLs. Media records written by the automation hold absolute Blob URLs in `url` and `sizes_*_url`. The script rewrites only Blob URLs under `media/` to `/api/media/file/<filename>`, using the filename stored on the same row, inside one transaction; other values are reported and left unchanged.
 
    ```bash
-   node --env-file=.env.migration scripts/rewrite-blob-media-urls.mjs
-   node --env-file=.env.migration scripts/rewrite-blob-media-urls.mjs --apply
+   node scripts/rewrite-blob-media-urls.mjs
+   node scripts/rewrite-blob-media-urls.mjs --apply
    ```
 
-   It uses `DATABASE_URL_UNPOOLED` (or `DATABASE_URL`). Run it after step 1 and after the application runs with `S3_*`, so no new Blob URL is written in between. A second run must report zero values to rewrite.
+   It uses `DATABASE_URL_UNPOOLED` (or `DATABASE_URL`), otherwise the neonctl connection string above. Run it after step 1 and after the application runs with `S3_*`, so no new Blob URL is written in between. A second run must report zero values to rewrite.
 
 3. Verify an article image, an `/api/media/file/...` response (200, correct `content-length`) and one Buffer media URL. Keep the Blob store until this check passes; `next.config.ts` still allows Blob image hosts during the transition.
 
