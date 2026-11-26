@@ -41,7 +41,7 @@ The final audit returned 131 foreign keys, 406 indexes, 122 unique indexes, and 
 
 ## Media storage migration (Vercel Blob to R2)
 
-The application selects the media adapter from the environment: `S3_BUCKET` enables `@payloadcms/storage-s3`; otherwise `BLOB_READ_WRITE_TOKEN` keeps Vercel Blob. Both use the `media/<filename>` object key, so objects are copied without renaming. With S3, files are streamed by Payload from `/api/media/file/<filename>` (`disablePayloadAccessControl: false`), and Buffer receives the absolute `https://insight.trigenys.com/api/media/file/...` URL.
+The application selects the media adapter from the environment: `S3_BUCKET` enables `@payloadcms/storage-s3`; otherwise `BLOB_READ_WRITE_TOKEN` keeps Vercel Blob. The S3 adapter reads `media/<filename>`, where `filename` is the value stored on the media record; with `addRandomSuffix`, Blob URLs of image sizes carry an extra suffix, so the copy derives each key from the database rather than from the Blob URL. With S3, files are streamed by Payload from `/api/media/file/<filename>` (`disablePayloadAccessControl: false`), and Buffer receives the absolute `https://insight.trigenys.com/api/media/file/...` URL.
 
 Prerequisites (owner approval required): an R2 bucket and an R2 API token scoped to that bucket with object read and write. No public bucket domain or DNS change is needed.
 
@@ -52,9 +52,11 @@ Prerequisites (owner approval required): an R2 bucket and an R2 API token scoped
    node --env-file=.env.migration scripts/migrate-blob-to-r2.mjs --apply
    ```
 
-   `.env.migration` holds `BLOB_READ_WRITE_TOKEN` and the `S3_*` variables. Keep it out of the repository. A second `--apply` must report `copied: 0`.
+   `.env.migration` (ignored by Git through `.env.*`) holds `BLOB_READ_WRITE_TOKEN`, the `S3_*` variables and `DATABASE_URL_UNPOOLED`. A second `--apply` must report `copied: 0`.
 
-2. Rewrite stored URLs. Media records written by the automation hold absolute Blob URLs in `url` and `sizes_*_url`. The script rewrites only Blob URLs under `media/` to `/api/media/file/<filename>`, inside one transaction; other values are reported and left unchanged.
+   Object keys come from the media table: each Blob URL stored in `url` or `sizes_*_url` is copied to `media/<filename>` from the matching `filename` or `sizes_*_filename` column. The Blob listing `pathname` is not a valid key: it omits the random suffix, and re-uploads of the same file share it. When several Blob objects share a pathname, only the one the database references is copied; unreferenced objects are counted and left in Blob. Without a reachable database the dry run falls back to listing pathnames, lists shared pathnames as "to arbitrate" without choosing, and `--apply` refuses to run. The command exits non-zero while any path is to arbitrate or any reference has no object.
+
+2. Rewrite stored URLs. Media records written by the automation hold absolute Blob URLs in `url` and `sizes_*_url`. The script rewrites only Blob URLs under `media/` to `/api/media/file/<filename>`, using the filename stored on the same row, inside one transaction; other values are reported and left unchanged.
 
    ```bash
    node --env-file=.env.migration scripts/rewrite-blob-media-urls.mjs

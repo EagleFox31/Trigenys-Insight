@@ -147,3 +147,21 @@ adapter is selected, and `tests/unit/mediaStorage.spec.ts` asserts it for S3, Bl
 and local modes. Generated artifacts must not vary with runtime environment
 variables; when a plugin is chosen from the environment, check its build-time
 side effects (import map, schema fields) in every mode.
+
+## 2026-11-26 — Blob listing pathname mistaken for the object key
+
+Near miss before the first R2 copy. The migration keyed R2 objects by the
+pathname returned by the Blob list API, and the dry run listing showed 203 paths
+held by several objects. That pathname is the name requested at upload time:
+it omits the random suffix that `addRandomSuffix` adds to the URL, so re-uploads
+of a file share it, and keys built from it do not match the `filename` that the
+S3 adapter reads. A copy would have overwritten objects with each other, and the
+rewritten URLs would have pointed at the wrong files. Copy keys and rewritten URLs
+now come from the media table (`url` and `filename`, `sizes_*_url` and
+`sizes_*_filename`). Only the Blob object the database references is copied.
+`--apply` refuses to run without the database, and the dry run lists unresolved
+paths as "to arbitrate". Tests in `tests/unit/mediaMigration.spec.ts` cover
+re-uploads, a size URL carrying a second suffix, and encoding differences.
+Lesson: during a storage migration, derive keys from the record the application
+reads at runtime, never from the source provider's listing, and check one real
+object end to end before trusting a plan.

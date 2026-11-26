@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Rewrites absolute Vercel Blob URLs stored on media records (`url` and every
-// `sizes_<name>_url` column) to Payload's file route `/api/media/file/<filename>`.
+// `sizes_<name>_url` column) to Payload's file route `/api/media/file/<filename>`, using
+// the filename stored on the same row (`filename`, `sizes_<name>_filename`).
 // Idempotent: only values still pointing at Blob are touched; a second run is a no-op.
 // Dry run by default; pass --apply to write inside one transaction.
 //
@@ -8,7 +9,7 @@
 //
 // Env: DATABASE_URL_UNPOOLED (preferred) or DATABASE_URL. Never printed.
 import pg from 'pg'
-import { isMediaURLColumn, planURLRewrites, quoteIdent } from './lib/mediaMigration.mjs'
+import { loadMediaRows, planURLRewrites, quoteIdent } from './lib/mediaMigration.mjs'
 
 const TABLE = 'media'
 
@@ -22,19 +23,11 @@ async function main() {
   const client = new pg.Client({ connectionString })
   await client.connect()
   try {
-    const { rows: columnRows } = await client.query(
-      `select column_name from information_schema.columns
-        where table_schema = current_schema() and table_name = $1`,
-      [TABLE],
-    )
-    const columns = columnRows.map((row) => row.column_name).filter(isMediaURLColumn)
-    if (!columns.length) throw new Error(`No URL columns found on table ${TABLE}`)
-    const select = `select id, ${columns.map(quoteIdent).join(', ')} from ${quoteIdent(TABLE)}`
-    const { rows } = await client.query(select)
+    const { rows, urlColumns: columns } = await loadMediaRows(client, TABLE)
     const { updates, unmapped } = planURLRewrites(rows, columns)
     console.log(
       `${apply ? 'APPLY' : 'DRY RUN'}: ${rows.length} media rows, ${columns.length} URL columns, ` +
-        `${updates.length} values to rewrite, ${unmapped.length} Blob values outside media/ left unchanged`,
+        `${updates.length} values to rewrite, ${unmapped.length} Blob values left unchanged (outside media/ or no filename)`,
     )
     for (const item of unmapped) console.log(`unmapped: id=${item.id} ${item.column}`)
     if (!apply) {

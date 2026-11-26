@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   isMediaURLColumn,
   listBlobs,
+  loadMediaRows,
+  mediaReferences,
   migrateBlobs,
+  planCopies,
   parseArgs,
   planURLRewrites,
   quoteIdent,
@@ -63,9 +66,9 @@ describe('Blob listing', () => {
 })
 
 describe('Blob to R2 copy', () => {
-  const blobs = [
-    { pathname: 'media/same.png', size: 3, url: `${host}/media/same.png` },
-    { pathname: 'media/new.png', size: 4, url: `${host}/media/new.png` },
+  const items = [
+    { key: 'media/same.png', blob: { pathname: 'media/same.png', size: 3, url: `${host}/media/same.png` } },
+    { key: 'media/new.png', blob: { pathname: 'media/new.png', size: 4, url: `${host}/media/new.png` } },
   ]
   const fetchImpl = vi.fn(
     async () => new Response(Buffer.from('abcd'), { headers: { 'content-type': 'image/png' } }),
@@ -75,7 +78,7 @@ describe('Blob to R2 copy', () => {
     expect(() => parseArgs(['--bogus'])).toThrow()
     const bucket = fakeBucket({ 'media/same.png': 3 })
     const summary = await migrateBlobs({
-      blobs,
+      items,
       client: bucket.client,
       commands: { HeadObjectCommand: Head, PutObjectCommand: Put },
       bucket: 'b',
@@ -90,7 +93,7 @@ describe('Blob to R2 copy', () => {
     const bucket = fakeBucket({ 'media/same.png': 3 })
     const run = () =>
       migrateBlobs({
-        blobs,
+        items,
         client: bucket.client,
         commands: { HeadObjectCommand: Head, PutObjectCommand: Put },
         bucket: 'b',
@@ -105,7 +108,7 @@ describe('Blob to R2 copy', () => {
   it('counts a size mismatch as a failure without writing', async () => {
     const bucket = fakeBucket({})
     const summary = await migrateBlobs({
-      blobs: [{ pathname: 'media/x.png', size: 99, url: `${host}/media/x.png` }],
+      items: [{ key: 'media/x.png', blob: { pathname: 'media/x.png', size: 99, url: `${host}/media/x.png` } }],
       client: bucket.client,
       commands: { HeadObjectCommand: Head, PutObjectCommand: Put },
       bucket: 'b',
@@ -117,12 +120,110 @@ describe('Blob to R2 copy', () => {
   })
 })
 
+describe('copy plan and re-uploaded duplicates', () => {
+  // Re-uploads keep the listing pathname but get a new random suffix in the URL.
+  const kept = { pathname: 'media/cover.png', size: 5, url: `${host}/media/cover-AAA.png` }
+  const orphan = { pathname: 'media/cover.png', size: 7, url: `${host}/media/cover-BBB.png` }
+  const size = {
+    pathname: 'media/cover-AAA-640x360.png',
+    size: 2,
+    url: `${host}/media/cover-AAA-640x360-CCC.png`,
+  }
+  const blobs = [kept, orphan, size]
+
+  it('copies only the referenced copy, under the filename stored in the database', () => {
+    const rows = [
+      {
+        id: 1,
+        url: kept.url,
+        filename: 'cover-AAA.png',
+        sizes_card_url: size.url,
+        sizes_card_filename: 'cover-AAA-640x360.png',
+      },
+    ]
+    const plan = planCopies(blobs, mediaReferences(rows, ['url', 'sizes_card_url']))
+    expect(plan.copies).toEqual([
+      { key: 'media/cover-AAA.png', blob: kept },
+      { key: 'media/cover-AAA-640x360.png', blob: size },
+    ])
+    expect(plan).toMatchObject({ arbitrate: [], missing: [], unreferenced: 1 })
+  })
+  it('matches URLs whatever their percent-encoding', () => {
+    const spaced = { pathname: 'media/a b.png', size: 1, url: `${host}/media/a%20b-S.png` }
+    const refs = mediaReferences([{ id: 1, url: `${host}/media/a b-S.png`, filename: 'a b-S.png' }], ['url'])
+    expect(planCopies([spaced], refs).copies).toEqual([{ key: 'media/a b-S.png', blob: spaced }])
+  })
+  it('lists duplicates as to arbitrate, without choosing, when the database is unavailable', () => {
+    const plan = planCopies(blobs, null)
+    expect(plan.copies).toEqual([{ key: 'media/cover-AAA-640x360.png', blob: size }])
+    expect(plan.arbitrate).toEqual([
+      { key: 'media/cover.png', candidates: [kept.url, orphan.url], reason: 'no database' },
+    ])
+  })
+  it('never picks between duplicates the database does not resolve', () => {
+    const unlisted = mediaReferences([{ id: 1, url: `${host}/media/cover-ZZZ.png`, filename: 'cover.png' }], ['url'])
+    expect(planCopies(blobs, unlisted)).toMatchObject({
+      copies: [],
+      arbitrate: [{ key: 'media/cover.png', reason: 'referenced URL not listed' }],
+    })
+    const clash = mediaReferences(
+      [
+        { id: 1, url: kept.url, filename: 'same.png' },
+        { id: 2, url: orphan.url, filename: 'same.png' },
+      ],
+      ['url'],
+    )
+    expect(planCopies(blobs, clash)).toMatchObject({
+      copies: [],
+      arbitrate: [{ key: 'media/same.png', reason: 'conflicting references' }],
+    })
+  })
+  it('reports references without a filename or an object', () => {
+    const refs = mediaReferences(
+      [
+        { id: 1, url: kept.url, filename: null },
+        { id: 2, url: `${host}/media/gone-X.png`, filename: 'gone-X.png' },
+        { id: 3, url: '/api/media/file/local.png', filename: 'local.png' },
+      ],
+      ['url'],
+    )
+    expect(refs).toHaveLength(2)
+    expect(planCopies(blobs, refs).missing.map((item) => [item.id, item.reason])).toEqual([
+      [1, 'no filename'],
+      [2, 'object not found'],
+    ])
+  })
+  it('loads URL and filename columns with quoted identifiers', async () => {
+    const queries: string[] = []
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql)
+        if (sql.includes('information_schema'))
+          return {
+            rows: ['id', 'url', 'filename', 'sizes_og_url', 'sizes_og_filename', 'alt'].map(
+              (column_name) => ({ column_name }),
+            ),
+          }
+        return { rows: [{ id: 1 }] }
+      }),
+    }
+    const result = await loadMediaRows(client)
+    expect(result.urlColumns).toEqual(['sizes_og_url', 'url'])
+    expect(queries[1]).toBe('select "id", "sizes_og_url", "url", "sizes_og_filename", "filename" from "media"')
+  })
+})
+
 describe('database URL rewrite', () => {
-  it('maps Blob media URLs to the Payload file route only', () => {
-    expect(rewriteBlobURL(`${host}/media/cover-r4nd.webp`)).toBe('/api/media/file/cover-r4nd.webp')
-    expect(rewriteBlobURL(`${host}/other/cover.webp`)).toBeNull()
-    expect(rewriteBlobURL('/api/media/file/cover.webp')).toBeNull()
-    expect(rewriteBlobURL('https://evil.example/media/x.png')).toBeNull()
+  it('maps Blob media URLs to the file route of the stored filename only', () => {
+    expect(rewriteBlobURL(`${host}/media/cover-r4nd.webp`, 'cover-r4nd.webp')).toBe(
+      '/api/media/file/cover-r4nd.webp',
+    )
+    expect(rewriteBlobURL(`${host}/media/c-640-SFX.webp`, 'c-640.webp')).toBe('/api/media/file/c-640.webp')
+    expect(rewriteBlobURL(`${host}/media/a%20b.png`, 'a b.png')).toBe('/api/media/file/a%20b.png')
+    expect(rewriteBlobURL(`${host}/media/x.png`, null)).toBeNull()
+    expect(rewriteBlobURL(`${host}/other/cover.webp`, 'cover.webp')).toBeNull()
+    expect(rewriteBlobURL('/api/media/file/cover.webp', 'cover.webp')).toBeNull()
+    expect(rewriteBlobURL('https://evil.example/media/x.png', 'x.png')).toBeNull()
   })
   it('selects URL columns and plans an idempotent rewrite', () => {
     expect(['url', 'sizes_og_url', 'sizes_og_filename', 'alt'].filter(isMediaURLColumn)).toEqual([
@@ -130,14 +231,20 @@ describe('database URL rewrite', () => {
       'sizes_og_url',
     ])
     const rows = [
-      { id: 1, url: `${host}/media/a.png`, sizes_og_url: `${host}/media/a-og.png` },
-      { id: 2, url: '/api/media/file/b.png', sizes_og_url: null },
-      { id: 3, url: `${host}/root.png`, sizes_og_url: null },
+      {
+        id: 1,
+        url: `${host}/media/a.png`,
+        filename: 'a.png',
+        sizes_og_url: `${host}/media/a-og-SFX.png`,
+        sizes_og_filename: 'a-og.png',
+      },
+      { id: 2, url: '/api/media/file/b.png', filename: 'b.png', sizes_og_url: null, sizes_og_filename: null },
+      { id: 3, url: `${host}/root.png`, filename: 'root.png', sizes_og_url: null, sizes_og_filename: null },
     ]
     const plan = planURLRewrites(rows, ['url', 'sizes_og_url'])
     expect(plan.updates).toEqual([
       { id: 1, column: 'url', from: `${host}/media/a.png`, to: '/api/media/file/a.png' },
-      { id: 1, column: 'sizes_og_url', from: `${host}/media/a-og.png`, to: '/api/media/file/a-og.png' },
+      { id: 1, column: 'sizes_og_url', from: `${host}/media/a-og-SFX.png`, to: '/api/media/file/a-og.png' },
     ])
     expect(plan.unmapped).toEqual([{ id: 3, column: 'url', value: `${host}/root.png` }])
     const after = rows.map((row) =>

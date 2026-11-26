@@ -1,5 +1,5 @@
 // Pure helpers shared by the Blob -> S3/R2 media migration scripts.
-// No I/O here except through injected `fetch` / S3 client, so every step is testable.
+// No I/O here except through injected `fetch` / S3 / pg clients, so every step is testable.
 
 export const BLOB_API = 'https://blob.vercel-storage.com'
 export const BLOB_API_VERSION = '7'
@@ -69,8 +69,135 @@ export async function runPool(items, concurrency, worker) {
   await Promise.all(runners)
 }
 
+// Normalised identity of a Blob URL (host + decoded path), or null for anything else.
+export function normalizeBlobURL(value) {
+  if (typeof value !== 'string' || !value) return null
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:' || !url.hostname.endsWith(BLOB_HOST_SUFFIX)) return null
+  try {
+    return `${url.hostname}${decodeURIComponent(url.pathname)}`
+  } catch {
+    return null
+  }
+}
+
+// Media URL columns: `url` plus Payload's flattened `sizes_<name>_url` columns.
+export function isMediaURLColumn(name) {
+  return name === 'url' || /^sizes_[a-z0-9_]+_url$/.test(name)
+}
+
+// `url` -> `filename`, `sizes_<name>_url` -> `sizes_<name>_filename`.
+export function filenameColumnFor(urlColumn) {
+  return urlColumn === 'url' ? 'filename' : urlColumn.replace(/_url$/, '_filename')
+}
+
+export function quoteIdent(name) {
+  if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`Unsafe SQL identifier: ${name}`)
+  return `"${name}"`
+}
+
+// Reads the media URL and filename columns through a pg-compatible client.
+export async function loadMediaRows(client, table = 'media') {
+  const { rows: columnRows } = await client.query(
+    `select column_name from information_schema.columns
+      where table_schema = current_schema() and table_name = $1`,
+    [table],
+  )
+  const names = new Set(columnRows.map((row) => row.column_name))
+  const urlColumns = [...names].filter(isMediaURLColumn).sort()
+  if (!urlColumns.length) throw new Error(`No URL columns found on table ${table}`)
+  const filenameColumns = urlColumns.map(filenameColumnFor).filter((name) => names.has(name))
+  const selected = ['id', ...urlColumns, ...filenameColumns].map(quoteIdent).join(', ')
+  const { rows } = await client.query(`select ${selected} from ${quoteIdent(table)}`)
+  return { rows, urlColumns }
+}
+
+// Blob references held by media rows: one entry per (row, URL column) holding a Blob
+// URL, with the Payload filename that names the object under the S3 adapter.
+export function mediaReferences(rows, urlColumns) {
+  const refs = []
+  for (const row of rows) {
+    for (const column of urlColumns) {
+      const url = row[column]
+      if (!normalizeBlobURL(url)) continue
+      const filename = row[filenameColumnFor(column)]
+      refs.push({ id: row.id, column, url, filename: typeof filename === 'string' && filename ? filename : null })
+    }
+  }
+  return refs
+}
+
+// Decides which Blob object lands under which bucket key.
+//
+// With database references (`refs` array): each referenced Blob URL is copied to
+// `<prefix><filename>` from the same row, the key the S3 adapter reads. Several Blob
+// objects can share a listing `pathname` (re-uploads under a new random suffix); only
+// the one whose URL the database references is copied. Unreferenced objects are counted,
+// not copied.
+//
+// Without database (`refs === null`): keys fall back to the listing `pathname`, and paths
+// held by several objects are returned in `arbitrate` without choosing any of them.
+export function planCopies(blobs, refs, prefix = 'media/') {
+  const byPathname = new Map()
+  for (const blob of blobs) {
+    const group = byPathname.get(blob.pathname) ?? []
+    group.push(blob)
+    byPathname.set(blob.pathname, group)
+  }
+  const copies = []
+  const arbitrate = []
+  if (refs === null) {
+    for (const [key, group] of byPathname) {
+      if (group.length === 1) copies.push({ key, blob: group[0] })
+      else arbitrate.push({ key, candidates: group.map((blob) => blob.url), reason: 'no database' })
+    }
+    return { copies, arbitrate, missing: [], unreferenced: 0 }
+  }
+  const byURL = new Map(blobs.map((blob) => [normalizeBlobURL(blob.url), blob]))
+  const chosen = new Map()
+  const conflicted = new Set()
+  const missing = []
+  for (const ref of refs) {
+    if (!ref.filename) {
+      missing.push({ ...ref, reason: 'no filename' })
+      continue
+    }
+    const key = `${prefix}${ref.filename}`
+    let blob = byURL.get(normalizeBlobURL(ref.url))
+    if (!blob) {
+      const group = byPathname.get(key) ?? []
+      if (group.length > 1) {
+        arbitrate.push({ key, candidates: group.map((item) => item.url), reason: 'referenced URL not listed' })
+        conflicted.add(key)
+        continue
+      }
+      blob = group[0]
+    }
+    if (!blob) {
+      missing.push({ ...ref, reason: 'object not found' })
+      continue
+    }
+    const previous = chosen.get(key)
+    if (previous && previous !== blob) {
+      arbitrate.push({ key, candidates: [previous.url, blob.url], reason: 'conflicting references' })
+      conflicted.add(key)
+      continue
+    }
+    chosen.set(key, blob)
+  }
+  for (const [key, blob] of chosen) if (!conflicted.has(key)) copies.push({ key, blob })
+  const used = new Set(copies.map((item) => item.blob))
+  return { copies, arbitrate, missing, unreferenced: blobs.filter((blob) => !used.has(blob)).length }
+}
+
+// Copies planned items ({ key, blob }) to the bucket. Idempotent per key.
 export async function migrateBlobs({
-  blobs,
+  items,
   client,
   commands,
   bucket,
@@ -81,9 +208,8 @@ export async function migrateBlobs({
 }) {
   const { HeadObjectCommand, PutObjectCommand } = commands
   const summary = { total: 0, skipped: 0, copied: 0, planned: 0, failed: 0, bytes: 0 }
-  await runPool(blobs, concurrency, async (blob) => {
+  await runPool(items, concurrency, async ({ key, blob }) => {
     summary.total++
-    const key = blob.pathname
     try {
       const action = planObject(blob, await headObjectSize(client, HeadObjectCommand, bucket, key))
       if (action === 'skip') {
@@ -121,27 +247,17 @@ export async function migrateBlobs({
   return summary
 }
 
-// Absolute Vercel Blob URL under media/ -> Payload file route. Anything else -> null.
-export function rewriteBlobURL(value) {
-  if (typeof value !== 'string' || !value) return null
-  let url
-  try {
-    url = new URL(value)
-  } catch {
-    return null
-  }
-  if (url.protocol !== 'https:' || !url.hostname.endsWith(BLOB_HOST_SUFFIX)) return null
-  const match = /^\/media\/([^/]+)$/.exec(url.pathname)
-  if (!match) return null
-  return `${MEDIA_FILE_ROUTE}${match[1]}`
+// Blob URL -> Payload file route for the row's stored filename. The S3 adapter serves
+// `media/<filename>`, so the route uses the stored filename, not the Blob URL basename
+// (which carries an extra random suffix for image sizes). Anything else -> null.
+export function rewriteBlobURL(value, filename) {
+  const id = normalizeBlobURL(value)
+  if (!id || !id.slice(id.indexOf('/')).startsWith('/media/')) return null
+  if (typeof filename !== 'string' || !filename) return null
+  return `${MEDIA_FILE_ROUTE}${encodeURIComponent(filename)}`
 }
 
-// Media URL columns: `url` plus Payload's flattened `sizes_<name>_url` columns.
-export function isMediaURLColumn(name) {
-  return name === 'url' || /^sizes_[a-z0-9_]+_url$/.test(name)
-}
-
-// Builds the list of updates for rows of { id, <column>: value }.
+// Builds the list of updates for rows of { id, <url column>, <filename column> }.
 export function planURLRewrites(rows, columns) {
   const updates = []
   const unmapped = []
@@ -149,15 +265,10 @@ export function planURLRewrites(rows, columns) {
     for (const column of columns) {
       const value = row[column]
       if (typeof value !== 'string' || !value.includes(BLOB_HOST_SUFFIX)) continue
-      const next = rewriteBlobURL(value)
+      const next = rewriteBlobURL(value, row[filenameColumnFor(column)])
       if (next) updates.push({ id: row.id, column, from: value, to: next })
       else unmapped.push({ id: row.id, column, value })
     }
   }
   return { updates, unmapped }
-}
-
-export function quoteIdent(name) {
-  if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`Unsafe SQL identifier: ${name}`)
-  return `"${name}"`
 }
