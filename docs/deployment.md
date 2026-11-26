@@ -48,7 +48,7 @@ Prerequisites (owner approval required): an R2 bucket. No public bucket domain, 
 Access is resolved automatically from what the machine already has; no secret is written by hand. The non-secret sources are declared in `scripts/migration.config.json`:
 
 - `BLOB_READ_WRITE_TOKEN`: read from the Vercel env backup (`blob.envFile`).
-- Database: the direct (non-pooled) connection string returned by an authenticated `neonctl connection-string` for `neon.branchId`; a pooled string is refused.
+- Database: the direct (non-pooled) connection string returned by an authenticated `neonctl connection-string` for `neon.branchId` and `neon.role` (default `trigenys_app`, least privilege; override with `--neon-role=<role>`); a pooled string is refused.
 - R2: the Cloudflare REST API (`/accounts/<id>/r2/buckets/<bucket>/objects/<key>`) with the `wrangler login` OAuth token, read from the first existing `r2.wranglerConfig` path and refreshed with `wrangler whoami` when expired. If the API refuses the token, the script switches to `wrangler r2 object get|put --remote`.
 
 Environment variables override each source: `BLOB_READ_WRITE_TOKEN`, `DATABASE_URL_UNPOOLED`, `CLOUDFLARE_API_TOKEN`, or `S3_BUCKET`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` to use the S3 API. Resolved values are never printed; errors name the source only.

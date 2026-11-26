@@ -5,7 +5,8 @@
   "neon": {
     "projectId": "little-hall-51748511",
     "branchId": "br-gentle-butterfly-b1z9ve9k",
-    "database": "trigenys_insight"
+    "database": "trigenys_insight",
+    "role": "trigenys_app"
   },
   "r2": {
     "accountId": "28007ba3301ed34cfeb04c2a19b68e9f",

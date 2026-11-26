@@ -5,7 +5,7 @@
 // Dry run by default; pass --apply to copy. --apply requires the database, because
 // object keys and the choice between re-uploaded copies come from the media rows.
 //
-//   node scripts/migrate-blob-to-r2.mjs [--apply] [--prefix=media/] [--concurrency=4]
+//   node scripts/migrate-blob-to-r2.mjs [--apply] [--prefix=media/] [--concurrency=4] [--neon-role=trigenys_app]
 //
 // Access is resolved automatically from what the machine already has (see
 // scripts/migration.config.json): the Blob token from the Vercel env backup, the direct
@@ -75,6 +75,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2))
   const env = process.env
   const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'))
+  if (opts.neonRole) config.neon = { ...config.neon, role: opts.neonRole }
   const wrangler = globalCLI('wrangler')
   const access = await resolveMigrationAccess({
     env,

@@ -6,12 +6,22 @@ export const BLOB_API_VERSION = '7'
 export const MEDIA_FILE_ROUTE = '/api/media/file/'
 const BLOB_HOST_SUFFIX = '.public.blob.vercel-storage.com'
 
+// Value of --neon-role=<role>, a Postgres role name.
+export function parseNeonRole(arg) {
+  const role = arg.slice('--neon-role='.length)
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(role))
+    throw new Error('--neon-role must be a role name')
+  return role
+}
+
 export function parseArgs(argv) {
+  /** @type {{ apply: boolean, prefix: string, concurrency: number, neonRole?: string }} */
   const opts = { apply: false, prefix: 'media/', concurrency: 4 }
   for (const arg of argv) {
     if (arg === '--apply') opts.apply = true
     else if (arg === '--dry-run') opts.apply = false
     else if (arg.startsWith('--prefix=')) opts.prefix = arg.slice('--prefix='.length)
+    else if (arg.startsWith('--neon-role=')) opts.neonRole = parseNeonRole(arg)
     else if (arg.startsWith('--concurrency=')) {
       const n = Number(arg.slice('--concurrency='.length))
       if (!Number.isInteger(n) || n < 1 || n > 32) throw new Error('--concurrency must be 1..32')

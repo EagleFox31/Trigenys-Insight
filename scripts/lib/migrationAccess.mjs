@@ -47,8 +47,10 @@ export async function wranglerOAuthToken({ readConfig, refresh, now = () => Date
   return current.token
 }
 
-// Direct (non-pooled) Postgres connection string from an authenticated neonctl.
-export function neonConnectionString({ run, projectId, branchId, database }) {
+// Direct (non-pooled) Postgres connection string from an authenticated neonctl. The role
+// is required when the branch has several (neonctl then refuses to pick one).
+/** @param {{ run: Function, projectId: string, branchId: string, database: string, role?: string }} options */
+export function neonConnectionString({ run, projectId, branchId, database, role }) {
   const result = run([
     'connection-string',
     branchId,
@@ -56,6 +58,7 @@ export function neonConnectionString({ run, projectId, branchId, database }) {
     projectId,
     '--database-name',
     database,
+    ...(role ? ['--role-name', role] : []),
   ])
   if (result.status !== 0)
     throw new Error(`neonctl connection-string failed (exit ${result.status})`)
@@ -72,10 +75,12 @@ export function globalCLI(pkg, binName = pkg, { spawn = spawnSync } = {}) {
   let entry
   const resolve = () => {
     if (entry) return entry
-    const root = spawn('npm', ['root', '-g'], {
-      encoding: 'utf8',
-      shell: process.platform === 'win32',
-    })
+    // npm is a .cmd shim on Windows, so it needs a shell there; a fixed command line
+    // without an argument array avoids passing arguments through it (DEP0190).
+    const root =
+      process.platform === 'win32'
+        ? spawn('npm root -g', { encoding: 'utf8', shell: true })
+        : spawn('npm', ['root', '-g'], { encoding: 'utf8' })
     if (root.status !== 0) throw new Error('npm root -g failed')
     const dir = path.join(String(root.stdout).trim(), pkg)
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))

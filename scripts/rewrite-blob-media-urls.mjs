@@ -5,32 +5,36 @@
 // Idempotent: only values still pointing at Blob are touched; a second run is a no-op.
 // Dry run by default; pass --apply to write inside one transaction.
 //
-//   node --env-file=.env scripts/rewrite-blob-media-urls.mjs [--apply]
+//   node scripts/rewrite-blob-media-urls.mjs [--apply] [--neon-role=trigenys_app]
 //
 // Database: DATABASE_URL_UNPOOLED (preferred) or DATABASE_URL, otherwise the direct
 // connection string from neonctl for the branch in scripts/migration.config.json. Never printed.
 import fs from 'node:fs'
 import pg from 'pg'
-import { loadMediaRows, planURLRewrites, quoteIdent } from './lib/mediaMigration.mjs'
+import { loadMediaRows, parseNeonRole, planURLRewrites, quoteIdent } from './lib/mediaMigration.mjs'
 import { globalCLI, neonConnectionString } from './lib/migrationAccess.mjs'
 
-function databaseURL(env) {
+function databaseURL(env, neonRole) {
   const fromEnv = env.DATABASE_URL_UNPOOLED?.trim() || env.DATABASE_URL?.trim()
   if (fromEnv) return fromEnv
   const config = JSON.parse(
     fs.readFileSync(new URL('./migration.config.json', import.meta.url), 'utf8'),
   )
-  return neonConnectionString({ run: globalCLI('neonctl'), ...config.neon })
+  const neon = { ...config.neon, ...(neonRole ? { role: neonRole } : {}) }
+  return neonConnectionString({ run: globalCLI('neonctl'), ...neon })
 }
 
 const TABLE = 'media'
 
 async function main() {
   const args = process.argv.slice(2)
-  const unknown = args.filter((arg) => arg !== '--apply' && arg !== '--dry-run')
+  const unknown = args.filter(
+    (arg) => arg !== '--apply' && arg !== '--dry-run' && !arg.startsWith('--neon-role='),
+  )
   if (unknown.length) throw new Error(`Unknown argument: ${unknown.join(' ')}`)
   const apply = args.includes('--apply')
-  const connectionString = databaseURL(process.env)
+  const roleArg = args.find((arg) => arg.startsWith('--neon-role='))
+  const connectionString = databaseURL(process.env, roleArg && parseNeonRole(roleArg))
   const client = new pg.Client({ connectionString })
   await client.connect()
   try {

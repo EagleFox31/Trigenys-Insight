@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { migrateBlobs } from '../../scripts/lib/mediaMigration.mjs'
+import fs from 'node:fs'
+import { migrateBlobs, parseArgs } from '../../scripts/lib/mediaMigration.mjs'
 import {
   expandHome,
   neonConnectionString,
@@ -99,6 +100,35 @@ describe('automatic access resolution', () => {
     neonctl: () => ({ status: 0, stdout: 'postgres://u:p@ep-x.neon.tech/d' }),
     refreshWrangler: async () => {},
   }
+  it('passes the configured Neon role, overridable by --neon-role', async () => {
+    const run = vi.fn(() => ({ status: 0, stdout: 'postgres://u:p@ep-x.neon.tech/d' }))
+    neonConnectionString({
+      run,
+      projectId: 'p',
+      branchId: 'b',
+      database: 'd',
+      role: 'trigenys_app',
+    })
+    expect(run).toHaveBeenLastCalledWith([
+      'connection-string',
+      'b',
+      '--project-id',
+      'p',
+      '--database-name',
+      'd',
+      '--role-name',
+      'trigenys_app',
+    ])
+    expect(parseArgs(['--neon-role=trigenys_insight_owner']).neonRole).toBe(
+      'trigenys_insight_owner',
+    )
+    expect(parseArgs([]).neonRole).toBeUndefined()
+    expect(() => parseArgs(['--neon-role=x; drop'])).toThrow(/role name/)
+    const repo = JSON.parse(
+      fs.readFileSync(new URL('../../scripts/migration.config.json', import.meta.url), 'utf8'),
+    )
+    expect(repo.neon.role).toBe('trigenys_app')
+  })
   it('resolves every value from the machine when the environment is empty', async () => {
     expect(await resolveMigrationAccess({ env: {}, config, deps })).toEqual({
       blobToken: 'blob',
