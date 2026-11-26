@@ -135,3 +135,15 @@ Content migrations must be idempotent: when none of their target rows exist they
 
 **Generalized lesson**  
 A migration chain that only succeeds on one specific database is not a migration chain; empty-database convergence is part of the contract.
+
+## 2026-11-26 — Admin import map depended on the active storage adapter
+
+Near miss while adding the S3/R2 media adapter beside Vercel Blob. Each Payload
+cloud-storage adapter registers its own client upload handler in the admin import
+map, so the committed `importMap.js` matched only the environment that generated
+it: switching to `S3_BUCKET` would have left the admin without
+`S3ClientUploadHandler`. `mediaStoragePlugin` now registers both handlers whatever
+adapter is selected, and `tests/unit/mediaStorage.spec.ts` asserts it for S3, Blob
+and local modes. Generated artifacts must not vary with runtime environment
+variables; when a plugin is chosen from the environment, check its build-time
+side effects (import map, schema fields) in every mode.

@@ -3,7 +3,7 @@ import { nestedDocsPlugin } from '@payloadcms/plugin-nested-docs'
 import { redirectsPlugin } from '@payloadcms/plugin-redirects'
 import { seoPlugin } from '@payloadcms/plugin-seo'
 import { searchPlugin } from '@payloadcms/plugin-search'
-import { vercelBlobStorage } from '@payloadcms/storage-vercel-blob'
+import { mediaStoragePlugin } from '@/storage/mediaPlugin'
 import { Plugin } from 'payload'
 import { revalidateRedirects } from '@/hooks/revalidateRedirects'
 import { GenerateTitle, GenerateURL } from '@payloadcms/plugin-seo/types'
@@ -25,21 +25,7 @@ const generateURL: GenerateURL<Post | Page> = ({ doc }) => {
 }
 
 export const plugins: Plugin[] = [
-  vercelBlobStorage({
-    addRandomSuffix: true,
-    alwaysInsertFields: true,
-    clientUploads: true,
-    collections: {
-      media: {
-        // Article media are public. Returning the Blob CDN URL avoids proxying every
-        // image request through a Payload serverless route.
-        disablePayloadAccessControl: true,
-        prefix: 'media',
-      },
-    },
-    enabled: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
-    token: process.env.BLOB_READ_WRITE_TOKEN,
-  }),
+  mediaStoragePlugin(),
   redirectsPlugin({
     collections: ['pages', 'posts'],
     overrides: {

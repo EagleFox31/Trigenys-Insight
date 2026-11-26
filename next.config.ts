@@ -29,6 +29,8 @@ const nextConfig: NextConfig = {
     ],
     qualities: [100],
     remotePatterns: [
+      // Media served by Payload (S3/R2) use the local /api/media/file/** pattern above.
+      // Blob stays allowed until stored Blob URLs are rewritten (docs/deployment.md).
       {
         hostname: '*.public.blob.vercel-storage.com',
         protocol: 'https',

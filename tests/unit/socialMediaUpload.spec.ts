@@ -19,6 +19,8 @@ function fixture(existing: unknown) {
     create: vi.fn(async () => ({ id: 72 })),
     update: vi.fn(async () => ({ id: 69 })),
   }
+  vi.stubEnv('BLOB_READ_WRITE_TOKEN', 'test-blob-token')
+  vi.stubEnv('S3_BUCKET', '')
   vi.mocked(put).mockResolvedValue({ url, pathname: `media/${filename}` } as Awaited<
     ReturnType<typeof put>
   >)
@@ -26,6 +28,7 @@ function fixture(existing: unknown) {
 }
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.clearAllMocks()
 })
 describe('original social media upload', () => {

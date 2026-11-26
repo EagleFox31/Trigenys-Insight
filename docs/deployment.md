@@ -33,11 +33,39 @@ The final audit returned 131 foreign keys, 406 indexes, 122 unique indexes, and 
 ## Remaining launch setup
 
 1. Link a Vercel project and configure its environment variables. Use the development branch for Preview, and production for Production. Keep all database credentials and Payload secrets server-only.
-2. Configure persistent media storage through a Payload storage adapter before enabling uploads on Vercel; its local filesystem is not durable upload storage.
+2. Configure persistent media storage (`S3_*` for Cloudflare R2, or `BLOB_READ_WRITE_TOKEN`) before enabling uploads; a container or serverless filesystem is not durable upload storage.
 3. Configure an email adapter before relying on password reset or outbound newsletters.
 4. Secure the deployment while creating the first editorial administrator. The initial database currently contains no users or editorial content.
 5. Import the founder draft through Payload after administrator creation. The current dashboard seed action clears editorial data and must only be used on a new, empty database.
 6. Verify login, draft privacy, publication, media upload, and newsletter subscription on the deployed application before launch.
+
+## Media storage migration (Vercel Blob to R2)
+
+The application selects the media adapter from the environment: `S3_BUCKET` enables `@payloadcms/storage-s3`; otherwise `BLOB_READ_WRITE_TOKEN` keeps Vercel Blob. Both use the `media/<filename>` object key, so objects are copied without renaming. With S3, files are streamed by Payload from `/api/media/file/<filename>` (`disablePayloadAccessControl: false`), and Buffer receives the absolute `https://insight.trigenys.com/api/media/file/...` URL.
+
+Prerequisites (owner approval required): an R2 bucket and an R2 API token scoped to that bucket with object read and write. No public bucket domain or DNS change is needed.
+
+1. Copy objects. Dry run first, then apply. Objects already present with the same size are skipped, so the command can be re-run safely.
+
+   ```bash
+   node --env-file=.env.migration scripts/migrate-blob-to-r2.mjs
+   node --env-file=.env.migration scripts/migrate-blob-to-r2.mjs --apply
+   ```
+
+   `.env.migration` holds `BLOB_READ_WRITE_TOKEN` and the `S3_*` variables. Keep it out of the repository. A second `--apply` must report `copied: 0`.
+
+2. Rewrite stored URLs. Media records written by the automation hold absolute Blob URLs in `url` and `sizes_*_url`. The script rewrites only Blob URLs under `media/` to `/api/media/file/<filename>`, inside one transaction; other values are reported and left unchanged.
+
+   ```bash
+   node --env-file=.env.migration scripts/rewrite-blob-media-urls.mjs
+   node --env-file=.env.migration scripts/rewrite-blob-media-urls.mjs --apply
+   ```
+
+   It uses `DATABASE_URL_UNPOOLED` (or `DATABASE_URL`). Run it after step 1 and after the application runs with `S3_*`, so no new Blob URL is written in between. A second run must report zero values to rewrite.
+
+3. Verify an article image, an `/api/media/file/...` response (200, correct `content-length`) and one Buffer media URL. Keep the Blob store until this check passes; `next.config.ts` still allows Blob image hosts during the transition.
+
+Rollback: remove `S3_BUCKET` to return to Vercel Blob. URLs already rewritten to `/api/media/file/...` remain valid with either adapter as long as the objects exist in the active store.
 
 ## IndexNow
 
