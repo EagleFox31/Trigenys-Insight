@@ -210,10 +210,11 @@ describe('copy plan and re-uploaded duplicates', () => {
       ],
       ['url'],
     )
-    expect(refs).toHaveLength(2)
+    expect(refs).toHaveLength(3)
     expect(planCopies(blobs, refs).missing.map((item) => [item.id, item.reason])).toEqual([
       [1, 'no filename'],
       [2, 'object not found'],
+      [3, 'object not found'],
     ])
   })
   it('loads URL and filename columns with quoted identifiers', async () => {
@@ -237,6 +238,21 @@ describe('copy plan and re-uploaded duplicates', () => {
     )
   })
 
+  it('copies objects referenced by relative Payload file URLs', () => {
+    const listed = {
+      url: `${host}/media/hero-S.png`,
+      pathname: 'media/hero-S.png',
+      size: 3,
+      uploadedAt: '',
+    }
+    const rows = [{ id: 9, url: '/api/media/file/hero-S.png', filename: 'hero-S.png' }]
+    const refs = mediaReferences(rows, ['url'])
+    expect(refs).toHaveLength(1)
+    expect(planCopies([listed], refs).copies).toEqual([{ key: 'media/hero-S.png', blob: listed }])
+    expect(
+      mediaReferences([{ id: 1, url: '/elsewhere/x.png', filename: 'x.png' }], ['url']),
+    ).toEqual([])
+  })
   it('settles duplicates only when every candidate holds the same bytes', async () => {
     const blob = (url: string) => ({ url, pathname: 'media/x.png', size: 3, uploadedAt: '' })
     const blobs = ['a', 'b', 'c', 'd'].map((n) => blob(`${host}/media/x-${n}.png`))
