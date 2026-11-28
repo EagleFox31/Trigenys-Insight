@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 // Pure helpers shared by the Blob -> S3/R2 media migration scripts.
 // No I/O here except through injected `fetch` / S3 / pg clients, so every step is testable.
 
@@ -221,6 +222,37 @@ export function planCopies(blobs, refs, prefix = 'media/') {
     missing,
     unreferenced: blobs.filter((blob) => !used.has(blob)).length,
   }
+}
+
+// Settles arbitrations whose candidates are byte-identical: copying any of them gives
+// the same object, so the first is kept. Others stay to arbitrate. Without a database
+// (`no database`) nothing is settled, since the key itself is provisional.
+/**
+ * @param {{ key: string, candidates: string[], reason: string }[]} arbitrate
+ * @param {{ url: string }[]} blobs
+ * @param {(url: string) => Promise<Uint8Array>} fetchBytes
+ */
+export async function settleIdentical(arbitrate, blobs, fetchBytes) {
+  const byURL = new Map(blobs.map((blob) => [blob.url, blob]))
+  const copies = []
+  const remaining = []
+  for (const item of arbitrate) {
+    const group = item.candidates.map((url) => byURL.get(url))
+    if (item.reason === 'no database' || group.some((blob) => !blob)) {
+      remaining.push(item)
+      continue
+    }
+    const digests = new Set()
+    for (const url of item.candidates)
+      digests.add(
+        createHash('sha256')
+          .update(await fetchBytes(url))
+          .digest('hex'),
+      )
+    if (digests.size === 1) copies.push({ key: item.key, blob: group[0] })
+    else remaining.push(item)
+  }
+  return { copies, remaining }
 }
 
 // S3 target ({ size, put }) over an AWS SDK client.

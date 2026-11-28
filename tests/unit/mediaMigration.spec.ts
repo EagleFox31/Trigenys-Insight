@@ -12,6 +12,7 @@ import {
   quoteIdent,
   rewriteBlobURL,
   rewriteTarget,
+  settleIdentical,
 } from '../../scripts/lib/mediaMigration.mjs'
 
 const host = 'https://abc.public.blob.vercel-storage.com'
@@ -234,6 +235,23 @@ describe('copy plan and re-uploaded duplicates', () => {
     expect(queries[1]).toBe(
       'select "id", "sizes_og_url", "url", "sizes_og_filename", "filename" from "media"',
     )
+  })
+
+  it('settles duplicates only when every candidate holds the same bytes', async () => {
+    const blob = (url: string) => ({ url, pathname: 'media/x.png', size: 3, uploadedAt: '' })
+    const blobs = ['a', 'b', 'c', 'd'].map((n) => blob(`${host}/media/x-${n}.png`))
+    const bytes: Record<string, string> = { a: 'same', b: 'same', c: 'one', d: 'two' }
+    const fetchBytes = vi.fn(async (url: string) =>
+      new TextEncoder().encode(bytes[url.slice(-5, -4)]),
+    )
+    const arbitrate = [
+      { key: 'media/x.png', candidates: [blobs[0].url, blobs[1].url], reason: 'duplicates' },
+      { key: 'media/y.png', candidates: [blobs[2].url, blobs[3].url], reason: 'duplicates' },
+      { key: 'media/z.png', candidates: [blobs[0].url], reason: 'no database' },
+    ]
+    const result = await settleIdentical(arbitrate, blobs, fetchBytes)
+    expect(result.copies).toEqual([{ key: 'media/x.png', blob: blobs[0] }])
+    expect(result.remaining.map((item) => item.key)).toEqual(['media/y.png', 'media/z.png'])
   })
 })
 

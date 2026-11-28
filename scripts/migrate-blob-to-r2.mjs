@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import pg from 'pg'
 import {
   listBlobs,
+  settleIdentical,
   loadMediaRows,
   mediaReferences,
   migrateBlobs,
@@ -95,6 +96,14 @@ async function main() {
   for await (const blob of listBlobs({ token: access.blobToken, prefix: opts.prefix }))
     blobs.push(blob)
   const plan = planCopies(blobs, db.refs, opts.prefix)
+  // Duplicates holding the same bytes are not a real choice: copy one of them.
+  const settled = await settleIdentical(plan.arbitrate, blobs, async (url) => {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`Blob read failed (${response.status})`)
+    return new Uint8Array(await response.arrayBuffer())
+  })
+  plan.copies.push(...settled.copies)
+  plan.arbitrate = settled.remaining
   console.log(
     `${opts.apply ? 'APPLY' : 'DRY RUN'}: ${blobs.length} Blob objects under "${opts.prefix}", ` +
       (db.refs === null
@@ -105,6 +114,7 @@ async function main() {
     JSON.stringify({
       toCopy: plan.copies.length,
       arbitrate: plan.arbitrate.length,
+      settledIdentical: settled.copies.length,
       missing: plan.missing.length,
       unreferenced: plan.unreferenced,
     }),
