@@ -1,71 +1,63 @@
-# To use this Dockerfile, you have to set `output: 'standalone'` in your next.config.js file.
-# From https://github.com/vercel/next.js/blob/canary/examples/with-docker/Dockerfile
+# syntax=docker/dockerfile:1.7
+# Production image for self-hosting (VPS). Vercel does not use this file.
+#
+#   runner  (default): Next.js standalone server, non-root, HTTP healthcheck.
+#   migrate          : one-off `payload migrate`; never runs when the server starts.
+#
+# Build it with capped resources, for example:
+#   docker build --memory 3g --cpus 4 --build-arg NEXT_PUBLIC_SERVER_URL=https://insight.example.com -t insight .
+# scripts/deploy-vps.mjs drives both targets.
 
-FROM node:22.17.0-alpine AS base
+ARG NODE_IMAGE=node:22-alpine
+ARG PNPM_VERSION=12.6.0
 
-# Install dependencies only when needed
+FROM ${NODE_IMAGE} AS base
+ARG PNPM_VERSION
+RUN apk add --no-cache libc6-compat \
+  && corepack enable \
+  && corepack prepare pnpm@${PNPM_VERSION} --activate
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+
 FROM base AS deps
-# Check https://github.com/nodejs/docker-node/tree/b4117f9333da4138b03a546ec926ef50a31506c3#nodealpine to understand why libc6-compat might be needed.
-RUN apk add --no-cache libc6-compat
-WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+  pnpm install --frozen-lockfile
 
-# Install dependencies based on the preferred package manager
-COPY package.json yarn.lock* package-lock.json* pnpm-lock.yaml* ./
-RUN \
-  if [ -f yarn.lock ]; then yarn --frozen-lockfile; \
-  elif [ -f package-lock.json ]; then npm ci; \
-  elif [ -f pnpm-lock.yaml ]; then corepack enable pnpm && pnpm i --frozen-lockfile; \
-  else echo "Lockfile not found." && exit 1; \
-  fi
-
-
-# Rebuild the source code only when needed
 FROM base AS builder
-WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+# Public URL inlined into the client bundle and allowed by next/image.
+ARG NEXT_PUBLIC_SERVER_URL
+ENV NEXT_PUBLIC_SERVER_URL=${NEXT_PUBLIC_SERVER_URL}
+# Selects `output: 'standalone'` in next.config.ts (unset on Vercel).
+ENV NEXT_OUTPUT=standalone
+# Bounded heap so the build stays inside the container's memory cap.
+ENV NODE_OPTIONS="--no-deprecation --max-old-space-size=2560"
+RUN pnpm build
 
-# Next.js collects completely anonymous telemetry data about general usage.
-# Learn more here: https://nextjs.org/telemetry
-# Uncomment the following line in case you want to disable telemetry during the build.
-# ENV NEXT_TELEMETRY_DISABLED 1
+# Migrations need the Payload CLI and the full dependency tree, which the standalone
+# output does not ship. Run it once per deploy, before the new server starts.
+FROM builder AS migrate
+# Same as `pnpm db:migrate`: PAYLOAD_MIGRATING selects DATABASE_URL_UNPOOLED.
+ENV NODE_ENV=production \
+  PAYLOAD_MIGRATING=true \
+  NODE_OPTIONS="--no-deprecation --max-old-space-size=448"
+USER node
+CMD ["node_modules/.bin/payload", "migrate"]
 
-RUN \
-  if [ -f yarn.lock ]; then yarn run build; \
-  elif [ -f package-lock.json ]; then npm run build; \
-  elif [ -f pnpm-lock.yaml ]; then corepack enable pnpm && pnpm run build; \
-  else echo "Lockfile not found." && exit 1; \
-  fi
-
-# Production image, copy all the files and run next
-FROM base AS runner
+FROM ${NODE_IMAGE} AS runner
 WORKDIR /app
-
-ENV NODE_ENV production
-# Uncomment the following line in case you want to disable telemetry during runtime.
-# ENV NEXT_TELEMETRY_DISABLED 1
-
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 nextjs
-
-# Remove this line if you do not have this folder
-COPY --from=builder /app/public ./public
-
-# Set the correct permission for prerender cache
-RUN mkdir .next
-RUN chown nextjs:nodejs .next
-
-# Automatically leverage output traces to reduce image size
-# https://nextjs.org/docs/advanced-features/output-file-tracing
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-
-USER nextjs
-
+ENV NODE_ENV=production \
+  NEXT_TELEMETRY_DISABLED=1 \
+  PORT=3000 \
+  HOSTNAME=0.0.0.0
+COPY --from=builder --chown=node:node /app/public ./public
+COPY --from=builder --chown=node:node /app/.next/standalone ./
+COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+USER node
 EXPOSE 3000
-
-ENV PORT 3000
-
-# server.js is created by next build from the standalone output
-# https://nextjs.org/docs/pages/api-reference/next-config-js/output
-CMD HOSTNAME="0.0.0.0" node server.js
+# Any HTTP answer below 500 means the server is up (the root may redirect to a locale).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/',{redirect:'manual'}).then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"
+CMD ["node", "server.js"]

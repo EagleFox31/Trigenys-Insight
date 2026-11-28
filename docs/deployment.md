@@ -75,6 +75,87 @@ Environment variables override each source: `BLOB_READ_WRITE_TOKEN`, `DATABASE_U
 
 Rollback: remove `S3_BUCKET` to return to Vercel Blob. URLs already rewritten to `/api/media/file/...` remain valid with either adapter as long as the objects exist in the active store.
 
+## Self-hosting on the shared VPS
+
+Insight can run on the shared OVH VPS instead of Vercel. The Vercel deployment remains unchanged: it does not use the `Dockerfile`, and `output: 'standalone'` is enabled only when `NEXT_OUTPUT=standalone` (set by the image build).
+
+Files:
+
+- `Dockerfile`: the `runner` target (default) is the Next.js standalone server. It runs as the non-root `node` user and has an HTTP healthcheck. The `migrate` target runs `payload migrate`. The server never runs migrations at start.
+- `deploy/vps/compose.yml`: a single service.
+  - Memory: 640 MB (no swap), 448 MB heap.
+  - CPU: 1.
+  - Port: `127.0.0.1:8795`.
+  - Filesystem: read-only root.
+  - Logs: capped.
+  - No `build:` key: the image is never built on the VPS.
+- `deploy/vps/insight.caddy`: `insight.trigenys.com` → `127.0.0.1:8795` with zstd/gzip encoding. It is installed as `/etc/caddy/sites/insight.caddy`.
+- `deploy/vps/deploy.config.json`: the host, paths, limits, environment sources and storage mode.
+- `scripts/deploy-vps.mjs`: the deployment, run from this machine. Its logic is in `scripts/lib/vpsDeploy.mjs` and tested in `tests/unit/vpsDeploy.spec.ts`.
+
+Prerequisites on this machine: Docker with buildx, `neonctl` authenticated, the SSH key `~/.ssh/id_ed25519_fleet_vps`, and the Vercel env backup listed in `deploy.config.json`.
+
+```bash
+node scripts/deploy-vps.mjs                       # dry run: reads the VPS, prints the plan (key names only)
+node scripts/deploy-vps.mjs --apply               # build, transfer, write files, compose up, wait for healthy
+node scripts/deploy-vps.mjs --apply --migrate     # also run payload migrate locally before the restart
+node scripts/deploy-vps.mjs --apply --caddy       # also install the Caddy site, validate, reload
+```
+
+What `--apply` does, in order:
+
+1. It refuses to deploy when the VPS has less than `minAvailableMB` (800) of memory available, as read from `free -m`.
+2. It builds the image on this machine in the `insight-capped` buildx builder (3 GB, 4 CPUs). `docker buildx build` ignores `--memory`, so the cap lives on the builder.
+3. With `--migrate`, it runs migrations from the `migrate` image on this machine (1 GB, 2 CPUs), against `DATABASE_URL_UNPOOLED`.
+4. It runs `docker save | ssh docker load`. This step is skipped when the VPS already has that tag.
+5. It writes `compose.yml` and `.env` (mode 600) under `/opt/trigenys-insight`, only when their content changes.
+6. It runs `docker compose up -d`, records the tag in `DEPLOYED_IMAGE` (the previous one in `PREVIOUS_IMAGE`), and waits for the healthcheck.
+
+A second `--apply` on the same commit builds nothing, transfers nothing and writes nothing.
+
+The image tag is the commit (`git rev-parse --short=12`). `--apply` refuses a dirty tree unless `--allow-dirty` is passed.
+
+### VPS `.env`
+
+| Key | Source |
+| --- | --- |
+| `DATABASE_URL` | neonctl, pooled, role from `scripts/migration.config.json` |
+| `DATABASE_URL_UNPOOLED` | neonctl, direct (migrations) |
+| `NEXT_PUBLIC_SERVER_URL`, `NODE_ENV` | `deploy.config.json` |
+| `INDEXNOW_KEY`, `EDITORIAL_OS_API_URL`, `NEXT_PUBLIC_POSTHOG_*` | Vercel env backup (`copyFromBackup`) |
+| storage variables | `storage.mode` (below) |
+| `PAYLOAD_SECRET`, `PREVIEW_SECRET` | generated once (32 random bytes), then never replaced |
+
+Keys the script does not manage are preserved. When the storage mode changes, the variables of the old mode are removed. The plan prints key names and actions, never values.
+
+The Vercel backup does not contain the following keys: `PUBLICATION_SCHEDULER_SECRET` (the Cloudflare scheduler Worker calls the site with it), `ARTICLE_VIEWS_SECRET`, `BUFFER_*` and `EDITORIAL_OS_API_TOKEN`. Add each one to the VPS `.env` once, with the same value as the current production. Later deployments keep them.
+
+The `PAYLOAD_SECRET` on the VPS differs from the Vercel one. A new secret does the following:
+
+- It invalidates every admin session: admins must sign in again. There is no data loss: no API keys and no encrypted fields depend on it.
+- If `ARTICLE_VIEWS_SECRET` is unset, it changes the article-view fingerprints once, so a reader can be counted again on the first visit after the switch.
+
+To keep both unchanged, copy the Vercel `PAYLOAD_SECRET` into the VPS `.env` before the first deploy. The script keeps whatever value is present.
+
+### Storage mode (R2)
+
+`storage.mode` in `deploy.config.json` selects the media adapter variables. Nothing else in the deployment changes:
+
+- `vercel-blob` (current): copies `BLOB_READ_WRITE_TOKEN` from the backup. This mode is consistent while the database URLs still point at Blob.
+- `s3-keys` (option a, an R2 API token): writes `S3_BUCKET`, `S3_ENDPOINT` and `S3_REGION` from `storage.s3`. It reads `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` from the local environment of the deploy run, or keeps the values already in the VPS `.env`. They are never stored in the repository.
+- `gateway` (option b, a Worker with an R2 binding and a custom adapter): reserved. The script stops with "not implemented" until the adapter exists.
+
+### Differences from Vercel
+
+- The article-view endpoint counts only when `VERCEL_ENV=production`, and it trusts `x-vercel-forwarded-for` only on Vercel. On the VPS, views are not counted until a configurable trusted client-IP header is added. Caddy strips any client-supplied `X-Vercel-Forwarded-For`.
+- Vercel Analytics and Speed Insights receive no data off Vercel.
+
+### Rollback
+
+- To roll back on the VPS to the previous image, run `cd /opt/trigenys-insight && sudo env INSIGHT_IMAGE=$(cat PREVIOUS_IMAGE) docker compose up -d`.
+- To roll back to Vercel, point the `insight` DNS record at Vercel again. Vercel and its environment are not touched by the VPS deployment, and both read the same Neon database. Migrations must stay backward compatible while both can run.
+- To remove the Caddy site, the script keeps the previous site file as `/etc/caddy/sites/insight.caddy.previous`. `caddy validate` failures restore it automatically.
+
 ## IndexNow
 
 IndexNow support is optional and server-side only.

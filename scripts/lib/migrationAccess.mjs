@@ -47,10 +47,11 @@ export async function wranglerOAuthToken({ readConfig, refresh, now = () => Date
   return current.token
 }
 
-// Direct (non-pooled) Postgres connection string from an authenticated neonctl. The role
-// is required when the branch has several (neonctl then refuses to pick one).
-/** @param {{ run: Function, projectId: string, branchId: string, database: string, role?: string }} options */
-export function neonConnectionString({ run, projectId, branchId, database, role }) {
+// Postgres connection string from an authenticated neonctl: direct by default (migrations),
+// pooled on request (application runtime). The role is required when the branch has
+// several (neonctl then refuses to pick one).
+/** @param {{ run: Function, projectId: string, branchId: string, database: string, role?: string, pooled?: boolean }} options */
+export function neonConnectionString({ run, projectId, branchId, database, role, pooled = false }) {
   const result = run([
     'connection-string',
     branchId,
@@ -59,13 +60,14 @@ export function neonConnectionString({ run, projectId, branchId, database, role 
     '--database-name',
     database,
     ...(role ? ['--role-name', role] : []),
+    ...(pooled ? ['--pooled'] : []),
   ])
   if (result.status !== 0)
     throw new Error(`neonctl connection-string failed (exit ${result.status})`)
   const value = String(result.stdout).trim().split(/\r?\n/).pop()?.trim() ?? ''
   if (!/^postgres(ql)?:\/\//.test(value)) throw new Error('neonctl returned no connection string')
-  if (new URL(value).hostname.includes('-pooler'))
-    throw new Error('neonctl returned a pooled connection string')
+  if (new URL(value).hostname.includes('-pooler') !== pooled)
+    throw new Error(`neonctl returned a ${pooled ? 'direct' : 'pooled'} connection string`)
   return value
 }
 

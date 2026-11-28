@@ -1,0 +1,203 @@
+// Pure logic of scripts/deploy-vps.mjs: argument parsing, the RAM guard and the
+// reconciliation of the VPS `.env`. No I/O here; values are never logged, only key names.
+import { randomBytes } from 'node:crypto'
+import { readEnvFileValue } from './migrationAccess.mjs'
+
+export const STORAGE_MODES = ['vercel-blob', 's3-keys', 'gateway']
+
+/** @param {string[]} argv */
+export function parseDeployArgs(argv) {
+  const opts = {
+    apply: false,
+    migrate: false,
+    caddy: false,
+    rebuild: false,
+    allowDirty: false,
+    /** @type {string | undefined} */
+    tag: undefined,
+  }
+  for (const arg of argv) {
+    if (arg === '--apply') opts.apply = true
+    else if (arg === '--migrate') opts.migrate = true
+    else if (arg === '--caddy') opts.caddy = true
+    else if (arg === '--rebuild') opts.rebuild = true
+    else if (arg === '--allow-dirty') opts.allowDirty = true
+    else if (arg.startsWith('--tag=')) {
+      const tag = arg.slice('--tag='.length)
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag))
+        throw new Error(`invalid image tag: ${tag}`)
+      opts.tag = tag
+    } else throw new Error(`unknown argument: ${arg}`)
+  }
+  return opts
+}
+
+// Available memory in MB from `free -m` (the "available" column of the Mem: row).
+/** @param {string} text */
+export function availableMegabytes(text) {
+  const lines = String(text).split(/\r?\n/)
+  const header = lines.find((line) => /\bavailable\b/.test(line))
+  const mem = lines.find((line) => /^Mem:/.test(line.trim()))
+  if (!header || !mem) throw new Error('unexpected `free -m` output')
+  const column = header.trim().split(/\s+/).indexOf('available')
+  // The Mem: row starts with its label, which the header row does not have.
+  const value = Number(mem.trim().split(/\s+/)[column + 1])
+  if (!Number.isFinite(value)) throw new Error('unexpected `free -m` output')
+  return value
+}
+
+/** @param {string} text @param {number} minMB */
+export function ramGuard(text, minMB) {
+  const available = availableMegabytes(text)
+  return {
+    ok: available >= minMB,
+    available,
+    message:
+      available >= minMB
+        ? `VPS memory available: ${available} MB (minimum ${minMB} MB)`
+        : `VPS memory available: ${available} MB, below the ${minMB} MB minimum: refusing to deploy`,
+  }
+}
+
+// Ordered KEY=value pairs of a dotenv file; comments and blank lines are dropped.
+/** @param {string | null | undefined} text */
+export function parseEnv(text) {
+  const env = new Map()
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim())
+    if (match) env.set(match[1], readEnvFileValue(line.trim(), match[1]) ?? '')
+  }
+  return env
+}
+
+const needsQuotes = (value) => /[\s#"'$`\\]/.test(value)
+
+/** @param {Map<string, string>} env */
+export function serializeEnv(env) {
+  const lines = ['# Managed by scripts/deploy-vps.mjs. Keys it does not manage are kept.']
+  for (const [key, value] of env) {
+    if (/[\r\n]/.test(value)) throw new Error(`${key}: multi-line values are not supported`)
+    if (!needsQuotes(value)) lines.push(`${key}=${value}`)
+    // Single quotes keep the value literal for Compose (no `$` interpolation).
+    else if (value.includes("'"))
+      throw new Error(`${key}: values with a single quote are not supported`)
+    else lines.push(`${key}='${value}'`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+export const generateSecret = () => randomBytes(32).toString('base64url')
+
+// Storage variables for the chosen mode. Switching mode only changes this function's
+// input (deploy.config.json `storage.mode`), not the rest of the deployment.
+/**
+ * @param {{ mode: string, s3?: { bucket: string, endpoint: string, region?: string } }} storage
+ * @param {{ backup: string, env: Record<string, string | undefined>, current: Map<string, string> }} sources
+ * @returns {Map<string, string>}
+ */
+export function storageEnv(storage, { backup, env, current }) {
+  if (!STORAGE_MODES.includes(storage.mode))
+    throw new Error(`storage.mode must be one of ${STORAGE_MODES.join(', ')}`)
+  if (storage.mode === 'vercel-blob') {
+    const token =
+      env.BLOB_READ_WRITE_TOKEN?.trim() || readEnvFileValue(backup, 'BLOB_READ_WRITE_TOKEN')
+    if (!token)
+      throw new Error('storage vercel-blob: BLOB_READ_WRITE_TOKEN not found in the env backup')
+    return new Map([['BLOB_READ_WRITE_TOKEN', token]])
+  }
+  if (storage.mode === 'gateway')
+    throw new Error('storage gateway: not implemented yet (R2 binding Worker + Payload adapter)')
+  if (!storage.s3?.bucket || !storage.s3.endpoint)
+    throw new Error('storage s3-keys: storage.s3.bucket and storage.s3.endpoint are required')
+  const key = (name) => env[name]?.trim() || current.get(name)
+  const accessKeyId = key('S3_ACCESS_KEY_ID')
+  const secretAccessKey = key('S3_SECRET_ACCESS_KEY')
+  if (!accessKeyId || !secretAccessKey)
+    throw new Error(
+      'storage s3-keys: S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be in the local environment or already on the VPS',
+    )
+  return new Map([
+    ['S3_BUCKET', storage.s3.bucket],
+    ['S3_ENDPOINT', storage.s3.endpoint],
+    ['S3_REGION', storage.s3.region ?? 'auto'],
+    ['S3_ACCESS_KEY_ID', accessKeyId],
+    ['S3_SECRET_ACCESS_KEY', secretAccessKey],
+  ])
+}
+
+// Variables of the other storage modes, removed when the mode changes.
+const STORAGE_KEYS = [
+  'BLOB_READ_WRITE_TOKEN',
+  'S3_BUCKET',
+  'S3_ENDPOINT',
+  'S3_REGION',
+  'S3_ACCESS_KEY_ID',
+  'S3_SECRET_ACCESS_KEY',
+]
+
+/**
+ * Desired VPS `.env` from the current one. Managed keys are recomputed; secrets listed in
+ * `generateOnce` keep their current value forever (a new PAYLOAD_SECRET logs every admin
+ * out); keys the script does not manage are preserved.
+ * @param {{
+ *   current: Map<string, string>,
+ *   backup: string,
+ *   config: { publicURL: string, env: { copyFromBackup: string[], generateOnce: string[] }, storage: any },
+ *   databaseURL: string,
+ *   directDatabaseURL: string,
+ *   env?: Record<string, string | undefined>,
+ *   newSecret?: () => string,
+ * }} input
+ */
+export function planVpsEnv({
+  current,
+  backup,
+  config,
+  databaseURL,
+  directDatabaseURL,
+  env = {},
+  newSecret = generateSecret,
+}) {
+  const managed = new Map([
+    ['NODE_ENV', 'production'],
+    ['NEXT_PUBLIC_SERVER_URL', config.publicURL],
+    ['DATABASE_URL', databaseURL],
+    ['DATABASE_URL_UNPOOLED', directDatabaseURL],
+  ])
+  const missing = []
+  for (const key of config.env.copyFromBackup) {
+    const value = readEnvFileValue(backup, key)
+    if (value) managed.set(key, value)
+    else missing.push(key)
+  }
+  for (const [key, value] of storageEnv(config.storage, { backup, env, current }))
+    managed.set(key, value)
+  for (const key of config.env.generateOnce) managed.set(key, current.get(key) || newSecret())
+
+  const desired = new Map()
+  const changes = []
+  for (const [key, value] of current) {
+    if (managed.has(key)) continue
+    if (STORAGE_KEYS.includes(key)) {
+      changes.push({ key, action: 'remove' })
+      continue
+    }
+    desired.set(key, value)
+    changes.push({ key, action: 'preserve' })
+  }
+  for (const [key, value] of managed) {
+    desired.set(key, value)
+    const action = !current.has(key) ? 'add' : current.get(key) === value ? 'keep' : 'update'
+    changes.push({ key, action })
+  }
+  const write = changes.some((change) => ['add', 'update', 'remove'].includes(change.action))
+  return { env: desired, changes, write, missing }
+}
+
+// Fixed remote paths only: they are interpolated into ssh command lines.
+/** @param {string} value */
+export function assertSafePath(value) {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(value) || value.includes('..'))
+    throw new Error(`unsafe remote path: ${value}`)
+  return value
+}

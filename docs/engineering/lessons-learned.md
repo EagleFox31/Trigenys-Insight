@@ -165,3 +165,16 @@ re-uploads, a size URL carrying a second suffix, and encoding differences.
 Lesson: during a storage migration, derive keys from the record the application
 reads at runtime, never from the source provider's listing, and check one real
 object end to end before trusting a plan.
+
+## 2026-11-28 — `docker buildx build` ignores the memory cap
+
+Near miss while preparing the VPS image. The machine rule says that every Docker
+build is capped (`--memory`, `--cpus`). With BuildKit, `docker build` maps to
+`docker buildx build`, which does not apply `--memory` to the build steps. A
+`next build` could therefore use all of the host memory while the command looked
+capped. `scripts/deploy-vps.mjs` builds only in a `docker-container` buildx
+builder created with `memory`, `memory-swap` and `cpu-quota` driver options
+(`deploy.config.json` `build`). The Dockerfile also bounds the Node heap
+(`--max-old-space-size=2560`). `tests/unit/vpsDeploy.spec.ts` asserts the configured caps.
+Lesson: check that a resource limit is enforced by the component that does the
+work, not only accepted by the command line.

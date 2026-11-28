@@ -1,0 +1,44 @@
+{
+  "ssh": {
+    "host": "ubuntu@15.235.90.215",
+    "identityFile": "~/.ssh/id_ed25519_fleet_vps"
+  },
+  "remoteDir": "/opt/trigenys-insight",
+  "containerName": "insight",
+  "image": "trigenys-insight",
+  "platform": "linux/amd64",
+  "publicURL": "https://insight.trigenys.com",
+  "minAvailableMB": 800,
+  "build": {
+    "builder": "insight-capped",
+    "memory": "3g",
+    "cpus": 4
+  },
+  "migrate": {
+    "memory": "1g",
+    "cpus": 2
+  },
+  "env": {
+    "backupFile": "~/vercel-env-backup/eaglefox31s-projects/trigenys-insight.production.env",
+    "copyFromBackup": [
+      "INDEXNOW_KEY",
+      "EDITORIAL_OS_API_URL",
+      "NEXT_PUBLIC_POSTHOG_HOST",
+      "NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN"
+    ],
+    "generateOnce": ["PAYLOAD_SECRET", "PREVIEW_SECRET"]
+  },
+  "storage": {
+    "mode": "vercel-blob",
+    "s3": {
+      "bucket": "trigenys-insight-media",
+      "endpoint": "https://28007ba3301ed34cfeb04c2a19b68e9f.r2.cloudflarestorage.com",
+      "region": "auto"
+    }
+  },
+  "caddy": {
+    "source": "deploy/vps/insight.caddy",
+    "target": "/etc/caddy/sites/insight.caddy",
+    "mainConfig": "/etc/caddy/Caddyfile"
+  }
+}
