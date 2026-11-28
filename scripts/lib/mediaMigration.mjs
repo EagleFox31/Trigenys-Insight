@@ -128,14 +128,13 @@ export async function loadMediaRows(client, table = 'media') {
   return { rows, urlColumns }
 }
 
-// Blob references held by media rows: one entry per (row, URL column) holding a Blob
-// URL, with the Payload filename that names the object under the S3 adapter.
-
 /** @param {unknown} value */
 export function isPayloadFileURL(value) {
   return typeof value === 'string' && value.startsWith(MEDIA_FILE_ROUTE)
 }
 
+// Blob references held by media rows: one entry per (row, URL column) holding a Blob
+// URL, with the Payload filename that names the object under the S3 adapter.
 export function mediaReferences(rows, urlColumns) {
   const refs = []
   for (const row of rows) {
