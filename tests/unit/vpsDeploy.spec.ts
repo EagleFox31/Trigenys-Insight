@@ -7,6 +7,8 @@ import {
   assertSafePath,
   availableMegabytes,
   gatewaySecretToPush,
+  workerSecrets,
+  workerSecretsToPush,
   parseDeployArgs,
   parseEnv,
   planVpsEnv,
@@ -161,6 +163,46 @@ describe('VPS .env reconciliation', () => {
     const bad = { mode: 'gateway', gateway: { url: 'http://media.example' } }
     expect(() => storageEnv(bad, noSources)).toThrow(/https/)
   })
+  it('generates declared Worker secrets once and pushes each only when it changes', () => {
+    const shared = {
+      ...config,
+      env: {
+        ...config.env,
+        workerSecrets: [{ key: 'SCHEDULER_SECRET', wranglerConfig: 'workers/cron/wrangler.jsonc' }],
+      },
+      storage: { mode: 'gateway', gateway: { url: 'https://media.example.workers.dev' } },
+    }
+    const first = planVpsEnv({
+      current: new Map(),
+      backup,
+      config: shared,
+      ...urls,
+      newSecret: () => 'fresh',
+    })
+    expect(first.env.get('SCHEDULER_SECRET')).toBe('fresh')
+    expect(workerSecretsToPush(first, shared).map((s) => s.key)).toEqual([
+      'SCHEDULER_SECRET',
+      'MEDIA_GATEWAY_TOKEN',
+    ])
+    const current = parseEnv(serializeEnv(first.env))
+    const second = planVpsEnv({
+      current,
+      backup,
+      config: shared,
+      ...urls,
+      newSecret: () => 'other',
+    })
+    expect(second.env.get('SCHEDULER_SECRET')).toBe('fresh')
+    expect(second.write).toBe(false)
+    expect(workerSecretsToPush(second, shared)).toEqual([])
+    expect(workerSecretsToPush(second, shared, true)).toHaveLength(2)
+    expect(workerSecrets(config)).toEqual([])
+    const bad = {
+      ...shared,
+      env: { ...shared.env, workerSecrets: [{ key: 'X', wranglerConfig: '../x; rm' }] },
+    }
+    expect(() => workerSecrets(bad)).toThrow(/invalid entry/)
+  })
   it('quotes values literally and refuses what it cannot write safely', () => {
     const env = new Map([['A', 'x$y']])
     expect(serializeEnv(env)).toContain("A='x$y'")
@@ -185,7 +227,7 @@ describe('deploy arguments and files', () => {
     expect(parseDeployArgs(['--apply', '--migrate', '--tag=abc123']).tag).toBe('abc123')
     expect(() => parseDeployArgs(['--tag=a;rm'])).toThrow(/tag/)
     expect(() => parseDeployArgs(['--force'])).toThrow(/unknown/)
-    expect(parseDeployArgs(['--sync-gateway-secret']).syncGatewaySecret).toBe(true)
+    expect(parseDeployArgs(['--sync-gateway-secret']).syncWorkerSecrets).toBe(true)
     expect(gatewayDeployArgs([]).args).toContain('--dry-run')
     expect(gatewayDeployArgs(['--apply']).args).not.toContain('--dry-run')
     expect(() => gatewayDeployArgs(['--force'])).toThrow(/unknown/)

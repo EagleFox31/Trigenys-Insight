@@ -26,10 +26,16 @@
       "NEXT_PUBLIC_POSTHOG_HOST",
       "NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN"
     ],
-    "generateOnce": ["PAYLOAD_SECRET", "PREVIEW_SECRET"]
+    "generateOnce": ["PAYLOAD_SECRET", "PREVIEW_SECRET"],
+    "workerSecrets": [
+      {
+        "key": "PUBLICATION_SCHEDULER_SECRET",
+        "wranglerConfig": "workers/publication-cron/wrangler.jsonc"
+      }
+    ]
   },
   "storage": {
-    "mode": "vercel-blob",
+    "mode": "gateway",
     "s3": {
       "bucket": "trigenys-insight-media",
       "endpoint": "https://28007ba3301ed34cfeb04c2a19b68e9f.r2.cloudflarestorage.com",

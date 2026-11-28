@@ -168,7 +168,9 @@ To keep both unchanged, copy the Vercel `PAYLOAD_SECRET` into the VPS `.env` bef
 
 - `vercel-blob` (current): copies `BLOB_READ_WRITE_TOKEN` from the backup. This mode is consistent while the database URLs still point at Blob.
 - `s3-keys` (option a, an R2 API token): writes `S3_BUCKET`, `S3_ENDPOINT` and `S3_REGION` from `storage.s3`. It reads `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` from the local environment of the deploy run, or keeps the values already in the VPS `.env`. They are never stored in the repository.
-- `gateway` (option b, chosen, see [ADR 0001](adr/0001-media-gateway.md)): writes `MEDIA_GATEWAY_URL` from `storage.gateway.url` and generates `MEDIA_GATEWAY_TOKEN` once (32 random bytes). An existing token is never replaced. When the token is new, `--apply` pushes it to the Worker with `wrangler secret put` through stdin, then writes the `.env`; nothing is printed. If the push fails, the `.env` is not written and the next run retries. `--sync-gateway-secret` pushes the current token again (for example after recreating the Worker).
+- `gateway` (option b, chosen, see [ADR 0001](adr/0001-media-gateway.md)): writes `MEDIA_GATEWAY_URL` from `storage.gateway.url` and generates `MEDIA_GATEWAY_TOKEN` once (32 random bytes). An existing token is never replaced. When the token is new, `--apply` pushes it to the Worker with `wrangler secret put` through stdin, then writes the `.env`; nothing is printed. If the push fails, the `.env` is not written and the next run retries. `--sync-worker-secrets` (alias `--sync-gateway-secret`) pushes the current Worker secrets again (for example after recreating a Worker).
+
+Other secrets shared with a Worker are declared in `env.workerSecrets` (`key`, `wranglerConfig`). Each is generated once, like `generateOnce`, and pushed to its Worker before the `.env` is written, only when it is new. `PUBLICATION_SCHEDULER_SECRET` is shared with `workers/publication-cron` this way. Pushing a new value replaces the one the Worker held for Vercel, so best-effort wake calls from Vercel fail until the cutover. The hourly reconciliation still publishes.
 
 ### Differences from Vercel
 

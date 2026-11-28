@@ -13,7 +13,7 @@ export function parseDeployArgs(argv) {
     caddy: false,
     rebuild: false,
     allowDirty: false,
-    syncGatewaySecret: false,
+    syncWorkerSecrets: false,
     /** @type {string | undefined} */
     tag: undefined,
   }
@@ -23,7 +23,9 @@ export function parseDeployArgs(argv) {
     else if (arg === '--caddy') opts.caddy = true
     else if (arg === '--rebuild') opts.rebuild = true
     else if (arg === '--allow-dirty') opts.allowDirty = true
-    else if (arg === '--sync-gateway-secret') opts.syncGatewaySecret = true
+    // --sync-gateway-secret is kept as an alias of --sync-worker-secrets.
+    else if (arg === '--sync-worker-secrets' || arg === '--sync-gateway-secret')
+      opts.syncWorkerSecrets = true
     else if (arg.startsWith('--tag=')) {
       const tag = arg.slice('--tag='.length)
       if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag))
@@ -109,9 +111,45 @@ function gatewayURL(value) {
 // the token is new, or the operator asked for a resync.
 /** @param {{ changes: { key: string, action: string }[] }} plan @param {boolean} [force] */
 export function gatewaySecretToPush(plan, force = false) {
-  const change = plan.changes.find((item) => item.key === GATEWAY_TOKEN)
+  return secretChanged(plan, GATEWAY_TOKEN, force)
+}
+
+/** @param {{ changes: { key: string, action: string }[] }} plan @param {string} key @param {boolean} force */
+function secretChanged(plan, key, force) {
+  const change = plan.changes.find((item) => item.key === key)
   if (!change) return false
   return force || change.action === 'add' || change.action === 'update'
+}
+
+export const GATEWAY_WRANGLER_CONFIG = 'workers/media-gateway/wrangler.jsonc'
+
+// Secrets shared between the VPS .env and a Worker, declared in deploy.config.json
+// (env.workerSecrets) plus the gateway token in gateway mode. Each is generated once and
+// pushed to its Worker (wrangler secret put) only when new, changed, or on --sync-worker-secrets.
+/** @param {{ env: { generateOnce?: string[], workerSecrets?: { key: string, wranglerConfig: string }[] }, storage: any }} config */
+export function workerSecrets(config) {
+  const list = [...(config.env.workerSecrets ?? [])]
+  for (const item of list)
+    if (
+      !/^[A-Z][A-Z0-9_]*$/.test(item.key) ||
+      !/^[A-Za-z0-9._/-]+.jsonc?$/.test(item.wranglerConfig)
+    )
+      throw new Error(`env.workerSecrets: invalid entry ${JSON.stringify(item)}`)
+  if (config.storage.mode === 'gateway')
+    list.push({
+      key: GATEWAY_TOKEN,
+      wranglerConfig: config.storage.gateway?.wranglerConfig ?? GATEWAY_WRANGLER_CONFIG,
+    })
+  return list
+}
+
+/**
+ * @param {{ changes: { key: string, action: string }[] }} plan
+ * @param {Parameters<typeof workerSecrets>[0]} config
+ * @param {boolean} [force]
+ */
+export function workerSecretsToPush(plan, config, force = false) {
+  return workerSecrets(config).filter((item) => secretChanged(plan, item.key, force))
 }
 
 // Storage variables for the chosen mode. Switching mode only changes this function's
@@ -177,7 +215,7 @@ const STORAGE_KEYS = [
  * @param {{
  *   current: Map<string, string>,
  *   backup: string,
- *   config: { publicURL: string, env: { copyFromBackup: string[], generateOnce: string[] }, storage: any },
+ *   config: { publicURL: string, env: { copyFromBackup: string[], generateOnce: string[], workerSecrets?: { key: string, wranglerConfig: string }[] }, storage: any },
  *   databaseURL: string,
  *   directDatabaseURL: string,
  *   env?: Record<string, string | undefined>,
@@ -207,7 +245,8 @@ export function planVpsEnv({
   }
   for (const [key, value] of storageEnv(config.storage, { backup, env, current, newSecret }))
     managed.set(key, value)
-  for (const key of config.env.generateOnce) managed.set(key, current.get(key) || newSecret())
+  const once = [...config.env.generateOnce, ...(config.env.workerSecrets ?? []).map((s) => s.key)]
+  for (const key of once) managed.set(key, current.get(key) || newSecret())
 
   const desired = new Map()
   const changes = []
