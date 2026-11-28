@@ -15,18 +15,54 @@ export type S3MediaStorage = {
   credentials?: { accessKeyId: string; secretAccessKey: string }
 }
 
+// Public URL of workers/media-gateway (workers.dev: trigenys.com is not a Cloudflare zone).
+export const DEFAULT_MEDIA_GATEWAY_URL =
+  'https://trigenys-insight-media.lawrynnjennifer.workers.dev'
+
+// Media gateway Worker (workers/media-gateway): an R2 binding behind HTTP, no S3 key.
+export type GatewayMediaStorage = {
+  kind: 'gateway'
+  // Public origin of the Worker, without a trailing slash.
+  url: string
+  token: string
+}
+
 export type MediaStorageConfig =
-  | S3MediaStorage
-  | { kind: 'vercel-blob'; token: string }
-  | { kind: 'local' }
+  GatewayMediaStorage | S3MediaStorage | { kind: 'vercel-blob'; token: string } | { kind: 'local' }
 
 type Env = Record<string, string | undefined>
 
 const value = (env: Env, key: string) => env[key]?.trim() || undefined
 
-// S3 wins when a bucket is configured; otherwise a Blob token keeps the historical
-// Vercel Blob behaviour; with neither, Payload's local filesystem storage is used.
+const isLocalHost = (hostname: string) => hostname === 'localhost' || hostname === '127.0.0.1'
+
+// Validates an absolute https origin (http only on localhost) and drops the trailing slash.
+export function gatewayOrigin(raw: string, variable = 'MEDIA_GATEWAY_URL') {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error(`Media storage: ${variable} must be an absolute https URL.`)
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalHost(url.hostname)))
+    throw new Error(`Media storage: ${variable} must use https outside local development.`)
+  if (url.search || url.hash || url.username || url.password)
+    throw new Error(`Media storage: ${variable} must be a plain origin (no query or credentials).`)
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+}
+
+// Priority: media gateway, then S3 (a bucket is configured), then a Blob token (the
+// historical Vercel Blob behaviour); with none, Payload's local filesystem storage.
 export function resolveMediaStorage(env: Env = process.env): MediaStorageConfig {
+  const gatewayURL = value(env, 'MEDIA_GATEWAY_URL')
+  const gatewayToken = value(env, 'MEDIA_GATEWAY_TOKEN')
+  if (gatewayURL || gatewayToken) {
+    if (!gatewayURL || !gatewayToken)
+      throw new Error(
+        'Media storage: set both MEDIA_GATEWAY_URL and MEDIA_GATEWAY_TOKEN, or neither.',
+      )
+    return { kind: 'gateway', url: gatewayOrigin(gatewayURL), token: gatewayToken }
+  }
   const bucket = value(env, 'S3_BUCKET')
   if (bucket) {
     const accessKeyId = value(env, 'S3_ACCESS_KEY_ID')
@@ -43,7 +79,7 @@ export function resolveMediaStorage(env: Env = process.env): MediaStorageConfig 
       } catch {
         throw new Error('Media storage: S3_ENDPOINT must be an absolute https URL.')
       }
-      if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1')
+      if (url.protocol !== 'https:' && !isLocalHost(url.hostname))
         throw new Error('Media storage: S3_ENDPOINT must use https outside local development.')
     }
     return {
@@ -72,4 +108,17 @@ export function s3ClientConfig(config: S3MediaStorage): S3ClientConfig {
 
 export function mediaFileURL(filename: string) {
   return `${MEDIA_FILE_ROUTE}${encodeURIComponent(filename)}`
+}
+
+// Public URL of a media object served by the gateway Worker.
+export function gatewayFileURL(origin: string, filename: string) {
+  return `${origin}/${MEDIA_PREFIX}/${encodeURIComponent(filename)}`
+}
+
+// Hostnames that serve gateway media: the configured Worker and the default one.
+export function mediaGatewayHosts(env: Env = process.env) {
+  const hosts = new Set([new URL(DEFAULT_MEDIA_GATEWAY_URL).hostname])
+  const configured = value(env, 'MEDIA_GATEWAY_URL')
+  if (configured) hosts.add(new URL(gatewayOrigin(configured)).hostname)
+  return hosts
 }

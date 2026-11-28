@@ -34,6 +34,9 @@
       "bucket": "trigenys-insight-media",
       "endpoint": "https://28007ba3301ed34cfeb04c2a19b68e9f.r2.cloudflarestorage.com",
       "region": "auto"
+    },
+    "gateway": {
+      "url": "https://trigenys-insight-media.lawrynnjennifer.workers.dev"
     }
   },
   "caddy": {

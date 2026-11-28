@@ -2,9 +2,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import { neonConnectionString } from '../../scripts/lib/migrationAccess.mjs'
+import { gatewayDeployArgs } from '../../scripts/deploy-gateway.mjs'
 import {
   assertSafePath,
   availableMegabytes,
+  gatewaySecretToPush,
   parseDeployArgs,
   parseEnv,
   planVpsEnv,
@@ -126,8 +128,38 @@ describe('VPS .env reconciliation', () => {
       S3_ACCESS_KEY_ID: 'k',
       S3_SECRET_ACCESS_KEY: 's',
     })
-    expect(() => storageEnv({ mode: 'gateway' }, noSources)).toThrow(/not implemented/)
+    expect(() => storageEnv({ mode: 'gateway' }, noSources)).toThrow(/storage.gateway.url/)
     expect(() => storageEnv({ mode: 'nope' }, noSources)).toThrow(/storage.mode/)
+  })
+  it('generates the gateway token once and pushes it only when it changes', () => {
+    const gatewayConfig = {
+      ...config,
+      storage: { mode: 'gateway', gateway: { url: 'https://media.example.workers.dev/' } },
+    }
+    const first = planVpsEnv({
+      current: new Map([['BLOB_READ_WRITE_TOKEN', 'stale']]),
+      backup,
+      config: gatewayConfig,
+      ...urls,
+      newSecret: () => 'fresh',
+    })
+    expect(first.env.get('MEDIA_GATEWAY_URL')).toBe('https://media.example.workers.dev')
+    expect(first.env.get('MEDIA_GATEWAY_TOKEN')).toBe('fresh')
+    expect(first.env.has('BLOB_READ_WRITE_TOKEN')).toBe(false)
+    expect(gatewaySecretToPush(first)).toBe(true)
+
+    const newSecret = vi.fn(() => 'other')
+    const current = parseEnv(serializeEnv(first.env))
+    const second = planVpsEnv({ current, backup, config: gatewayConfig, ...urls, newSecret })
+    expect(second.env.get('MEDIA_GATEWAY_TOKEN')).toBe('fresh')
+    expect(second.write).toBe(false)
+    expect(gatewaySecretToPush(second)).toBe(false)
+    expect(gatewaySecretToPush(second, true)).toBe(true)
+    expect(gatewaySecretToPush(planVpsEnv({ current: new Map(), backup, config, ...urls }))).toBe(
+      false,
+    )
+    const bad = { mode: 'gateway', gateway: { url: 'http://media.example' } }
+    expect(() => storageEnv(bad, noSources)).toThrow(/https/)
   })
   it('quotes values literally and refuses what it cannot write safely', () => {
     const env = new Map([['A', 'x$y']])
@@ -153,6 +185,10 @@ describe('deploy arguments and files', () => {
     expect(parseDeployArgs(['--apply', '--migrate', '--tag=abc123']).tag).toBe('abc123')
     expect(() => parseDeployArgs(['--tag=a;rm'])).toThrow(/tag/)
     expect(() => parseDeployArgs(['--force'])).toThrow(/unknown/)
+    expect(parseDeployArgs(['--sync-gateway-secret']).syncGatewaySecret).toBe(true)
+    expect(gatewayDeployArgs([]).args).toContain('--dry-run')
+    expect(gatewayDeployArgs(['--apply']).args).not.toContain('--dry-run')
+    expect(() => gatewayDeployArgs(['--force'])).toThrow(/unknown/)
   })
   it('accepts only plain absolute remote paths', () => {
     expect(assertSafePath('/opt/trigenys-insight')).toBe('/opt/trigenys-insight')

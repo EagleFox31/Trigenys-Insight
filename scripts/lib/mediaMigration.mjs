@@ -299,25 +299,44 @@ export async function migrateBlobs({
   return summary
 }
 
-// Blob URL -> Payload file route for the row's stored filename. The S3 adapter serves
-// `media/<filename>`, so the route uses the stored filename, not the Blob URL basename
-// (which carries an extra random suffix for image sizes). Anything else -> null.
-export function rewriteBlobURL(value, filename) {
+// Rewrite target: the public origin of the media gateway Worker (`<origin>/media/<filename>`),
+// or null for Payload's file route (`/api/media/file/<filename>`, S3 adapter).
+export function rewriteTarget(gatewayURL) {
+  if (gatewayURL == null) return null
+  let url
+  try {
+    url = new URL(gatewayURL)
+  } catch {
+    throw new Error('Gateway URL must be an absolute https URL.')
+  }
+  if (url.protocol !== 'https:' || url.search || url.hash || url.username || url.password)
+    throw new Error('Gateway URL must be a plain https origin.')
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+}
+
+// Blob URL -> URL of the row's stored filename on the target (gateway origin, or the
+// Payload file route when `gatewayOrigin` is null). Both serve `media/<filename>`, so the
+// stored filename is used, not the Blob URL basename (which carries an extra random
+// suffix for image sizes). Anything else -> null.
+/** @param {unknown} value @param {unknown} filename @param {string | null} [gatewayOrigin] */
+export function rewriteBlobURL(value, filename, gatewayOrigin = null) {
   const id = normalizeBlobURL(value)
   if (!id || !id.slice(id.indexOf('/')).startsWith('/media/')) return null
   if (typeof filename !== 'string' || !filename) return null
-  return `${MEDIA_FILE_ROUTE}${encodeURIComponent(filename)}`
+  const encoded = encodeURIComponent(filename)
+  return gatewayOrigin ? `${gatewayOrigin}/media/${encoded}` : `${MEDIA_FILE_ROUTE}${encoded}`
 }
 
 // Builds the list of updates for rows of { id, <url column>, <filename column> }.
-export function planURLRewrites(rows, columns) {
+/** @param {Record<string, unknown>[]} rows @param {string[]} columns @param {string | null} [gatewayOrigin] */
+export function planURLRewrites(rows, columns, gatewayOrigin = null) {
   const updates = []
   const unmapped = []
   for (const row of rows) {
     for (const column of columns) {
       const value = row[column]
       if (typeof value !== 'string' || !value.includes(BLOB_HOST_SUFFIX)) continue
-      const next = rewriteBlobURL(value, row[filenameColumnFor(column)])
+      const next = rewriteBlobURL(value, row[filenameColumnFor(column)], gatewayOrigin)
       if (next) updates.push({ id: row.id, column, from: value, to: next })
       else unmapped.push({ id: row.id, column, value })
     }

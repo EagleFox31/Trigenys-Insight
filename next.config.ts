@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url'
 const __filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(__filename)
 import { redirects } from './redirects'
+import { mediaGatewayHosts } from './src/storage/config'
 
 const NEXT_PUBLIC_SERVER_URL = process.env.VERCEL_PROJECT_PRODUCTION_URL
   ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
@@ -39,6 +40,13 @@ const nextConfig: NextConfig = {
         hostname: '*.public.blob.vercel-storage.com',
         protocol: 'https',
       },
+      // Media gateway Worker (R2): the default workers.dev host and MEDIA_GATEWAY_URL,
+      // read at build time.
+      ...[...mediaGatewayHosts()].map((hostname) => ({
+        hostname,
+        pathname: '/media/**',
+        protocol: 'https' as const,
+      })),
       ...[NEXT_PUBLIC_SERVER_URL /* 'https://example.com' */].map((item) => {
         const url = new URL(item)
 

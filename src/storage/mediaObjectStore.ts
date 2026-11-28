@@ -2,9 +2,12 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { put } from '@vercel/blob'
+import { gatewayClient } from './gatewayAdapter'
 import {
+  type GatewayMediaStorage,
   MEDIA_PREFIX,
   type MediaStorageConfig,
+  gatewayFileURL,
   mediaFileURL,
   resolveMediaStorage,
   s3ClientConfig,
@@ -22,7 +25,7 @@ export type StoredMediaObject = {
 // Minimal write surface the editorial automation needs: store new bytes under a
 // fresh, never-overwritten `media/<stem>-<suffix><ext>` key.
 export interface MediaObjectStore {
-  readonly kind: 's3' | 'vercel-blob'
+  readonly kind: 's3' | 'vercel-blob' | 'gateway'
   putUnique(input: {
     name: string
     data: Buffer
@@ -81,11 +84,29 @@ export function createS3MediaStore(
   }
 }
 
+export function createGatewayMediaStore(
+  config: GatewayMediaStorage,
+  fetchImpl: typeof fetch = fetch,
+  suffix: () => string = () => randomBytes(12).toString('base64url'),
+): MediaObjectStore {
+  const client = gatewayClient(config, fetchImpl)
+  return {
+    kind: 'gateway',
+    async putUnique({ name, data, contentType }) {
+      const filename = uniqueFilename(name, suffix())
+      // Never overwrite an existing object: the Worker answers 412 when the key exists.
+      await client.put(`${MEDIA_PREFIX}/${filename}`, data, contentType, { createOnly: true })
+      return { url: gatewayFileURL(config.url, filename), filename }
+    },
+  }
+}
+
 let cachedS3: { key: string; client: S3Client } | undefined
 
 export function mediaObjectStore(
   config: MediaStorageConfig = resolveMediaStorage(),
 ): MediaObjectStore | null {
+  if (config.kind === 'gateway') return createGatewayMediaStore(config)
   if (config.kind === 'vercel-blob') return createBlobMediaStore(config.token)
   if (config.kind !== 's3') return null
   const key = `${config.endpoint ?? ''}|${config.region}|${config.credentials?.accessKeyId ?? ''}`

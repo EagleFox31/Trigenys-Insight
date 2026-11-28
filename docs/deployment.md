@@ -62,7 +62,7 @@ Environment variables override each source: `BLOB_READ_WRITE_TOKEN`, `DATABASE_U
 
    Object keys come from the media table: each Blob URL stored in `url` or `sizes_*_url` is copied to `media/<filename>` from the matching `filename` or `sizes_*_filename` column. The Blob listing `pathname` is not a valid key: it omits the random suffix, and re-uploads of the same file share it. When several Blob objects share a pathname, only the one the database references is copied; unreferenced objects are counted and left in Blob. Without a reachable database the dry run falls back to listing pathnames, lists shared pathnames as "to arbitrate" without choosing, and `--apply` refuses to run. The command exits non-zero while any path is to arbitrate or any reference has no object.
 
-2. Rewrite stored URLs. Media records written by the automation hold absolute Blob URLs in `url` and `sizes_*_url`. The script rewrites only Blob URLs under `media/` to `/api/media/file/<filename>`, using the filename stored on the same row, inside one transaction; other values are reported and left unchanged.
+2. Rewrite stored URLs. Media records written by the automation hold absolute Blob URLs in `url` and `sizes_*_url`. The script rewrites only Blob URLs under `media/`, to `<gateway>/media/<filename>` by default or to `/api/media/file/<filename>` with `--target=file-route`, using the filename stored on the same row, inside one transaction; other values are reported and left unchanged.
 
    ```bash
    node scripts/rewrite-blob-media-urls.mjs
@@ -74,6 +74,31 @@ Environment variables override each source: `BLOB_READ_WRITE_TOKEN`, `DATABASE_U
 3. Verify an article image, an `/api/media/file/...` response (200, correct `content-length`) and one Buffer media URL. Keep the Blob store until this check passes; `next.config.ts` still allows Blob image hosts during the transition.
 
 Rollback: remove `S3_BUCKET` to return to Vercel Blob. URLs already rewritten to `/api/media/file/...` remain valid with either adapter as long as the objects exist in the active store.
+
+## Media gateway Worker (R2 binding)
+
+`workers/media-gateway` is a Cloudflare Worker bound to the R2 bucket `trigenys-insight-media`. It replaces S3 keys: Cloudflare OAuth cannot create R2 API tokens, and the Worker keeps the VPS light. Public URL: `https://trigenys-insight-media.lawrynnjennifer.workers.dev` (`workers.dev`, no route on trigenys.com).
+
+- `GET` and `HEAD /media/<key>`: public, `Cache-Control: public, max-age=31536000, immutable`, ETag, `If-None-Match` (304) and `Range` (206).
+- `PUT` and `DELETE /media/<key>`: `Authorization: Bearer <MEDIA_GATEWAY_TOKEN>`, compared in constant time. Uploads need a `Content-Length` up to `MAX_UPLOAD_BYTES` (25 MB) and an allowed image, PDF or video type. `If-None-Match: *` makes a PUT create-only. `DELETE` is idempotent.
+- Only keys under `media/` are served; traversal, empty segments and control characters are rejected.
+
+The application selects the adapter in this order: `MEDIA_GATEWAY_URL` + `MEDIA_GATEWAY_TOKEN` (gateway), then `S3_BUCKET` (S3), then `BLOB_READ_WRITE_TOKEN` (Blob). In gateway mode, media URLs point at the Worker, `/api/media/file/<filename>` proxies it, and Buffer receives the Worker URL. `next.config.ts` allows the default Worker host and the configured one for `next/image`; the list is fixed at build time.
+
+Order (each step needs owner approval):
+
+1. Deploy the Worker. Dry run by default (`wrangler deploy --dry-run`, nothing uploaded):
+
+   ```bash
+   node scripts/deploy-gateway.mjs
+   node scripts/deploy-gateway.mjs --apply
+   ```
+
+2. Copy the objects (`migrate-blob-to-r2.mjs`, below).
+3. Set `storage.mode` to `gateway` in `deploy/vps/deploy.config.json` and run `deploy-vps.mjs --apply`: it generates the token, pushes it to the Worker, then writes the `.env`.
+4. Rewrite the stored URLs to the Worker (`rewrite-blob-media-urls.mjs`, below). The default target is the gateway: `--gateway-url=`, otherwise `MEDIA_GATEWAY_URL`, otherwise `storage.gateway.url`. `--target=file-route` keeps the previous `/api/media/file/<filename>` rewrite.
+
+Do not switch the mode before step 2: media URLs would point at objects not yet copied.
 
 ## Self-hosting on the shared VPS
 
@@ -143,7 +168,7 @@ To keep both unchanged, copy the Vercel `PAYLOAD_SECRET` into the VPS `.env` bef
 
 - `vercel-blob` (current): copies `BLOB_READ_WRITE_TOKEN` from the backup. This mode is consistent while the database URLs still point at Blob.
 - `s3-keys` (option a, an R2 API token): writes `S3_BUCKET`, `S3_ENDPOINT` and `S3_REGION` from `storage.s3`. It reads `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` from the local environment of the deploy run, or keeps the values already in the VPS `.env`. They are never stored in the repository.
-- `gateway` (option b, a Worker with an R2 binding and a custom adapter): reserved. The script stops with "not implemented" until the adapter exists.
+- `gateway` (option b, chosen, see [ADR 0001](adr/0001-media-gateway.md)): writes `MEDIA_GATEWAY_URL` from `storage.gateway.url` and generates `MEDIA_GATEWAY_TOKEN` once (32 random bytes). An existing token is never replaced. When the token is new, `--apply` pushes it to the Worker with `wrangler secret put` through stdin, then writes the `.env`; nothing is printed. If the push fails, the `.env` is not written and the next run retries. `--sync-gateway-secret` pushes the current token again (for example after recreating the Worker).
 
 ### Differences from Vercel
 

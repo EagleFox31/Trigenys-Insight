@@ -13,6 +13,7 @@ export function parseDeployArgs(argv) {
     caddy: false,
     rebuild: false,
     allowDirty: false,
+    syncGatewaySecret: false,
     /** @type {string | undefined} */
     tag: undefined,
   }
@@ -22,6 +23,7 @@ export function parseDeployArgs(argv) {
     else if (arg === '--caddy') opts.caddy = true
     else if (arg === '--rebuild') opts.rebuild = true
     else if (arg === '--allow-dirty') opts.allowDirty = true
+    else if (arg === '--sync-gateway-secret') opts.syncGatewaySecret = true
     else if (arg.startsWith('--tag=')) {
       const tag = arg.slice('--tag='.length)
       if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag))
@@ -88,14 +90,38 @@ export function serializeEnv(env) {
 
 export const generateSecret = () => randomBytes(32).toString('base64url')
 
+export const GATEWAY_TOKEN = 'MEDIA_GATEWAY_TOKEN'
+
+/** @param {unknown} value */
+function gatewayURL(value) {
+  let url
+  try {
+    url = new URL(String(value ?? ''))
+  } catch {
+    throw new Error('storage gateway: storage.gateway.url must be an absolute https URL')
+  }
+  if (url.protocol !== 'https:' || url.search || url.hash || url.username || url.password)
+    throw new Error('storage gateway: storage.gateway.url must be a plain https origin')
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+}
+
+// True when the Worker must receive MEDIA_GATEWAY_TOKEN before the .env is written:
+// the token is new, or the operator asked for a resync.
+/** @param {{ changes: { key: string, action: string }[] }} plan @param {boolean} [force] */
+export function gatewaySecretToPush(plan, force = false) {
+  const change = plan.changes.find((item) => item.key === GATEWAY_TOKEN)
+  if (!change) return false
+  return force || change.action === 'add' || change.action === 'update'
+}
+
 // Storage variables for the chosen mode. Switching mode only changes this function's
 // input (deploy.config.json `storage.mode`), not the rest of the deployment.
 /**
- * @param {{ mode: string, s3?: { bucket: string, endpoint: string, region?: string } }} storage
- * @param {{ backup: string, env: Record<string, string | undefined>, current: Map<string, string> }} sources
+ * @param {{ mode: string, s3?: { bucket: string, endpoint: string, region?: string }, gateway?: { url: string } }} storage
+ * @param {{ backup: string, env: Record<string, string | undefined>, current: Map<string, string>, newSecret?: () => string }} sources
  * @returns {Map<string, string>}
  */
-export function storageEnv(storage, { backup, env, current }) {
+export function storageEnv(storage, { backup, env, current, newSecret = generateSecret }) {
   if (!STORAGE_MODES.includes(storage.mode))
     throw new Error(`storage.mode must be one of ${STORAGE_MODES.join(', ')}`)
   if (storage.mode === 'vercel-blob') {
@@ -105,8 +131,15 @@ export function storageEnv(storage, { backup, env, current }) {
       throw new Error('storage vercel-blob: BLOB_READ_WRITE_TOKEN not found in the env backup')
     return new Map([['BLOB_READ_WRITE_TOKEN', token]])
   }
-  if (storage.mode === 'gateway')
-    throw new Error('storage gateway: not implemented yet (R2 binding Worker + Payload adapter)')
+  if (storage.mode === 'gateway') {
+    const url = gatewayURL(storage.gateway?.url)
+    // Generated once (32 random bytes), then kept: the Worker holds the same value.
+    const token = current.get(GATEWAY_TOKEN) || newSecret()
+    return new Map([
+      ['MEDIA_GATEWAY_URL', url],
+      [GATEWAY_TOKEN, token],
+    ])
+  }
   if (!storage.s3?.bucket || !storage.s3.endpoint)
     throw new Error('storage s3-keys: storage.s3.bucket and storage.s3.endpoint are required')
   const key = (name) => env[name]?.trim() || current.get(name)
@@ -133,6 +166,8 @@ const STORAGE_KEYS = [
   'S3_REGION',
   'S3_ACCESS_KEY_ID',
   'S3_SECRET_ACCESS_KEY',
+  'MEDIA_GATEWAY_URL',
+  GATEWAY_TOKEN,
 ]
 
 /**
@@ -170,7 +205,7 @@ export function planVpsEnv({
     if (value) managed.set(key, value)
     else missing.push(key)
   }
-  for (const [key, value] of storageEnv(config.storage, { backup, env, current }))
+  for (const [key, value] of storageEnv(config.storage, { backup, env, current, newSecret }))
     managed.set(key, value)
   for (const key of config.env.generateOnce) managed.set(key, current.get(key) || newSecret())
 

@@ -74,8 +74,9 @@ export async function uploadOriginalEditorialMedia(
   } catch {
     throw new EditorialError(503, 'social_original_upload_failed')
   }
-  // Blob returns an absolute CDN URL (validated here); S3 returns the Payload file route.
-  const url = store.kind === 'vercel-blob' ? publicMediaURL(uploaded.url) : uploaded.url
+  // Blob and the gateway return absolute public URLs (validated here); S3 returns the
+  // Payload file route.
+  const url = store.kind === 's3' ? uploaded.url : publicMediaURL(uploaded.url)
   const originalFilename = uploaded.filename
   // beforeChange falls back to a previous filename when a size is cleared.
   // Point invalid derived entries at the verified original instead.

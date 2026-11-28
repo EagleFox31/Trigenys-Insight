@@ -4,6 +4,7 @@
 // prints the plan, key names only. --apply converges it:
 //
 //   node scripts/deploy-vps.mjs [--apply] [--migrate] [--caddy] [--rebuild] [--tag=<tag>] [--allow-dirty]
+//                               [--sync-gateway-secret]
 //
 //   1. refuses when the VPS has less than minAvailableMB of available memory;
 //   2. builds the image locally in a capped buildx builder (never on the VPS);
@@ -21,7 +22,9 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { expandHome, globalCLI, neonConnectionString } from './lib/migrationAccess.mjs'
 import {
+  GATEWAY_TOKEN,
   assertSafePath,
+  gatewaySecretToPush,
   parseDeployArgs,
   parseEnv,
   planVpsEnv,
@@ -201,6 +204,19 @@ function installCaddy() {
   log('caddy: site file installed and Caddy reloaded')
 }
 
+// The token goes through stdin; wrangler's output is captured and never printed.
+function pushGatewaySecret(token) {
+  const wrangler = globalCLI('wrangler')
+  const result = wrangler(
+    ['secret', 'put', GATEWAY_TOKEN, '--config', 'workers/media-gateway/wrangler.jsonc'],
+    { cwd: root, input: token, stdio: ['pipe', 'pipe', 'pipe'] },
+  )
+  if (result.error) throw result.error
+  if (result.status !== 0)
+    throw new Error(`wrangler secret put ${GATEWAY_TOKEN} failed (exit ${result.status})`)
+  log(`gateway: ${GATEWAY_TOKEN} pushed to the Worker`)
+}
+
 async function main() {
   log(opts.apply ? 'mode: apply' : 'mode: dry run (pass --apply to deploy)')
   const tag = opts.tag ?? gitTag()
@@ -232,6 +248,8 @@ async function main() {
   log(`.env: ${plan.write ? 'to write' : 'unchanged'}`)
   if (opts.migrate) log('migrations: to run locally before the restart')
   if (opts.caddy) log(`caddy: ${config.caddy.target} to reconcile`)
+  const pushToken = gatewaySecretToPush(plan, opts.syncGatewaySecret)
+  if (pushToken) log(`gateway: ${GATEWAY_TOKEN} to push to the Worker (wrangler secret put)`)
   if (!opts.apply) return
 
   const localImage = opts.rebuild ? null : imageId(ref, false)
@@ -272,6 +290,8 @@ async function main() {
   }
   if (!remoteImage || opts.rebuild) await transfer(ref)
   if (composeChanged) writeRemote(`${remoteDir}/compose.yml`, composeText, 644)
+  // The Worker gets the token before the .env: if this fails, the next run retries.
+  if (pushToken) pushGatewaySecret(plan.env.get(GATEWAY_TOKEN))
   if (plan.write) writeRemote(`${remoteDir}/.env`, envText, 600)
   must(
     ssh(
