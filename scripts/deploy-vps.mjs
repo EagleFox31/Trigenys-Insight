@@ -303,9 +303,10 @@ async function main() {
   must(
     ssh(
       // DEPLOYED_IMAGE / PREVIOUS_IMAGE record the running and the previous tag (rollback).
-      `cd ${remoteDir} && sudo env INSIGHT_IMAGE=${ref} docker compose -f compose.yml up -d --remove-orphans` +
-        ` && if [ -f DEPLOYED_IMAGE ] && [ "$(cat DEPLOYED_IMAGE)" != ${ref} ]; then sudo cp DEPLOYED_IMAGE PREVIOUS_IMAGE; fi` +
-        ` && echo ${ref} | sudo tee DEPLOYED_IMAGE >/dev/null`,
+      // The whole step runs as root: the directory is root-owned (750) and holds the .env.
+      `sudo sh -c 'cd ${remoteDir} && INSIGHT_IMAGE=${ref} docker compose -f compose.yml up -d --remove-orphans` +
+        ` && if [ -f DEPLOYED_IMAGE ] && [ "$(cat DEPLOYED_IMAGE)" != ${ref} ]; then cp DEPLOYED_IMAGE PREVIOUS_IMAGE; fi` +
+        ` && echo ${ref} > DEPLOYED_IMAGE'`,
       { inherit: true },
     ),
     'docker compose up',
