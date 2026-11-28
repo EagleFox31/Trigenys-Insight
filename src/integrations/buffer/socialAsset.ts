@@ -1,5 +1,6 @@
 import type { PayloadRequest } from 'payload'
 import { EditorialError } from '@/automation/errors'
+import { mediaGatewayHosts } from '@/storage/config'
 import type { BufferPost } from './client'
 
 export type SocialAsset = {
@@ -28,7 +29,8 @@ export function publicMediaURL(value: string): string {
     url.port ||
     !(
       url.hostname === 'insight.trigenys.com' ||
-      url.hostname.endsWith('.public.blob.vercel-storage.com')
+      url.hostname.endsWith('.public.blob.vercel-storage.com') ||
+      mediaGatewayHosts().has(url.hostname)
     )
   )
     throw new EditorialError(422, 'social_image_url_not_supported')

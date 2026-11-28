@@ -24,12 +24,13 @@ import { ReindexButton as ReindexButton_aead06e4cbf6b2620c5c51c9ab283634 } from 
 import { FolderTypeField as FolderTypeField_2b8867833a34864a02ddf429b0728a40 } from '@payloadcms/next/client'
 import { RowLabel as RowLabel_ec255a65fa6fa8d1faeb09cf35284224 } from '@/Header/RowLabel'
 import { RowLabel as RowLabel_1f6ff6ff633e3695d348f4f3c58f1466 } from '@/Footer/RowLabel'
+import { NewsRadarNavLink as NewsRadarNavLink_4568d0844cb1353c37c75bbdcda1c125 } from '@/components/NewsRadarNavLink'
+import { SetupRubricsNavControl as SetupRubricsNavControl_d876fd88be8a656db1897be14c11effb } from '@/components/SetupRubricsNavControl'
+import { ReclassifyPostsNavControl as ReclassifyPostsNavControl_507203e07e389cbf6c6616247c8c7f8f } from '@/components/ReclassifyPostsNavControl'
 import { default as default_8a7ab0eb7ab5c511aba12e68480bfe5e } from '@/components/BeforeLogin'
-import { NewsRadarNavLink as NewsRadarNavLink_8d91a43e5c2a4ab5 } from '@/components/NewsRadarNavLink'
-import { SetupRubricsNavControl } from '@/components/SetupRubricsNavControl'
-import { ReclassifyPostsNavControl } from '@/components/ReclassifyPostsNavControl'
 import { VercelBlobClientUploadHandler as VercelBlobClientUploadHandler_16c82c5e25f430251a3e3ba57219ff4e } from '@payloadcms/storage-vercel-blob/client'
 import { CollectionCards as CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1 } from '@payloadcms/next/rsc'
+import { S3ClientUploadHandler as S3ClientUploadHandler_f97aa6c64367fa259c5bc0567239ef24 } from '@payloadcms/storage-s3/client'
 
 /** @type import('payload').ImportMap */
 export const importMap = {
@@ -59,10 +60,11 @@ export const importMap = {
   "@payloadcms/next/client#FolderTypeField": FolderTypeField_2b8867833a34864a02ddf429b0728a40,
   "@/Header/RowLabel#RowLabel": RowLabel_ec255a65fa6fa8d1faeb09cf35284224,
   "@/Footer/RowLabel#RowLabel": RowLabel_1f6ff6ff633e3695d348f4f3c58f1466,
+  "@/components/NewsRadarNavLink#NewsRadarNavLink": NewsRadarNavLink_4568d0844cb1353c37c75bbdcda1c125,
+  "@/components/SetupRubricsNavControl#SetupRubricsNavControl": SetupRubricsNavControl_d876fd88be8a656db1897be14c11effb,
+  "@/components/ReclassifyPostsNavControl#ReclassifyPostsNavControl": ReclassifyPostsNavControl_507203e07e389cbf6c6616247c8c7f8f,
   "@/components/BeforeLogin#default": default_8a7ab0eb7ab5c511aba12e68480bfe5e,
-  "@/components/NewsRadarNavLink#NewsRadarNavLink": NewsRadarNavLink_8d91a43e5c2a4ab5,
-  "@/components/SetupRubricsNavControl#SetupRubricsNavControl": SetupRubricsNavControl,
-  "@/components/ReclassifyPostsNavControl#ReclassifyPostsNavControl": ReclassifyPostsNavControl,
   "@payloadcms/storage-vercel-blob/client#VercelBlobClientUploadHandler": VercelBlobClientUploadHandler_16c82c5e25f430251a3e3ba57219ff4e,
-  "@payloadcms/next/rsc#CollectionCards": CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1
+  "@payloadcms/next/rsc#CollectionCards": CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1,
+  "@payloadcms/storage-s3/client#S3ClientUploadHandler": S3ClientUploadHandler_f97aa6c64367fa259c5bc0567239ef24
 }

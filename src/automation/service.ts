@@ -128,7 +128,7 @@ export async function executeEditorialOperation(
     }
     const extension = input.mimeType === 'image/jpeg' ? 'jpg' : formats[input.mimeType]
     const name = `automation-${createHash('sha256').update(data).update(input.alt).digest('hex')}.${extension}`
-    // Use one canonical, durable Blob original for both Hero and social media.
+    // Use one canonical, durable stored original for both Hero and social media.
     // Payload's parallel derivative hooks may otherwise persist a 404 as media.url.
     if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
       if (metadata.width === 1080 && metadata.height === 1350) {

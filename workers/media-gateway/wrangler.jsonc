@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "trigenys-insight-media",
+  "main": "index.mjs",
+  "compatibility_date": "2026-10-25",
+  // Public URL: https://trigenys-insight-media.lawrynnjennifer.workers.dev
+  // trigenys.com is not a Cloudflare zone, so there is no custom route.
+  "workers_dev": true,
+  "preview_urls": false,
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "trigenys-insight-media" }],
+  "vars": { "MAX_UPLOAD_BYTES": "26214400" },
+  // Secret (wrangler secret put, never in this file): MEDIA_GATEWAY_TOKEN.
+  "observability": { "enabled": true, "head_sampling_rate": 0.1 },
+  "keep_vars": true,
+}

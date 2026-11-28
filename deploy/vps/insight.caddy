@@ -1,0 +1,10 @@
+# Installed as /etc/caddy/sites/insight.caddy (imported by /etc/caddy/Caddyfile).
+insight.trigenys.com {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8795 {
+		# Never forward a client-supplied Vercel ingress header: the app trusts it
+		# for article-view deduplication (src/lib/articleViews/identity.ts).
+		header_up -X-Vercel-Forwarded-For
+	}
+}

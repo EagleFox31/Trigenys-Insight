@@ -45,7 +45,7 @@ flowchart LR
  A[Automation client] --> API[Authenticated REST + MCP]
  API --> CMS
  CMS --> DB[(Neon PostgreSQL)]
- CMS --> MEDIA[Vercel Blob]
+ CMS --> MEDIA[S3 / Cloudflare R2]
  CMS -. reviewed public content .-> BUF[Buffer distribution]
 ```
 
@@ -65,7 +65,7 @@ Payload serves public pages and admin workflows through one Next.js application.
 - PostgreSQL 17 on Neon (PostgreSQL 16 also supported locally)
 - TypeScript and Tailwind CSS 4
 - Vitest and Playwright
-- Vercel Blob for media storage
+- S3-compatible object storage (Cloudflare R2) for media, with Vercel Blob as a fallback
 
 Payload lives inside the Next.js application: the public publication is served at `/`, the editorial workspace at `/admin`, and the REST and GraphQL APIs under `/api`.
 
@@ -114,7 +114,15 @@ pnpm build
 
 ## Production
 
-Set `DATABASE_URL` (pooled), `DATABASE_URL_UNPOOLED` (direct), `PAYLOAD_SECRET`, `CRON_SECRET`, `PREVIEW_SECRET`, `NEXT_PUBLIC_SERVER_URL` and `BLOB_READ_WRITE_TOKEN`. The Blob token is injected automatically when a Vercel Blob store is connected to the project.
+Set `DATABASE_URL` (pooled), `DATABASE_URL_UNPOOLED` (direct), `PAYLOAD_SECRET`, `CRON_SECRET`, `PREVIEW_SECRET`, `NEXT_PUBLIC_SERVER_URL` and the media storage variables.
+
+Media storage is chosen from the environment (`src/storage/config.ts`):
+
+- `S3_BUCKET` set: `@payloadcms/storage-s3` (Cloudflare R2 or any S3 API) with `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_REGION` (default `auto`). Objects are stored as `media/<filename>` and served by Payload at `/api/media/file/<filename>`; no public bucket domain is needed.
+- otherwise `BLOB_READ_WRITE_TOKEN` set: Vercel Blob, as before.
+- neither: Payload's local filesystem (development only).
+
+Migrating existing Blob media to R2 is described in `docs/deployment.md#media-storage-migration-vercel-blob-to-r2`.
 
 Migrations are committed in `src/migrations`. On Vercel they are applied automatically: the `vercel-build` script runs `pnpm run db:migrate` (direct connection) before `next build`, on the Neon branch of each environment. See `docs/deployment.md`. Outside Vercel, run the same steps:
 

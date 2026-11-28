@@ -1,12 +1,12 @@
-import path from 'node:path'
-import { put } from '@vercel/blob'
 import type { PayloadRequest } from 'payload'
 import { EditorialError } from './errors'
 import { publicMediaURL } from '@/integrations/buffer/socialAsset'
+import { type MediaObjectStore, mediaObjectStore } from '@/storage/mediaObjectStore'
 
 // Payload's current cloud-storage hook uploads sizes in parallel using the same
 // metadata object. With random Blob suffixes, a size can overwrite the main
 // filename. Preserve a canonical original for the 1080x1350 social contract.
+// The original goes to whichever object store is configured (S3/R2 or Blob).
 export async function uploadOriginalEditorialMedia(
   req: PayloadRequest,
   input: {
@@ -16,6 +16,7 @@ export async function uploadOriginalEditorialMedia(
     mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
   },
   dimensions: { width: number; height: number },
+  store: MediaObjectStore | null = mediaObjectStore(),
 ) {
   const { name, data, alt, mimeType } = input
   const { width, height } = dimensions
@@ -66,20 +67,17 @@ export async function uploadOriginalEditorialMedia(
       overrideAccess: true,
       req,
     })
-  let uploaded: Awaited<ReturnType<typeof put>>
+  if (!store) throw new EditorialError(503, 'social_original_upload_failed')
+  let uploaded: Awaited<ReturnType<MediaObjectStore['putUnique']>>
   try {
-    uploaded = await put(`media/${name}`, data, {
-      token: process.env.BLOB_READ_WRITE_TOKEN,
-      access: 'public',
-      addRandomSuffix: true,
-      allowOverwrite: false,
-      contentType: mimeType,
-    })
+    uploaded = await store.putUnique({ name, data, contentType: mimeType })
   } catch {
     throw new EditorialError(503, 'social_original_upload_failed')
   }
-  const url = publicMediaURL(uploaded.url)
-  const originalFilename = path.posix.basename(uploaded.pathname)
+  // Blob and the gateway return absolute public URLs (validated here); S3 returns the
+  // Payload file route.
+  const url = store.kind === 's3' ? uploaded.url : publicMediaURL(uploaded.url)
+  const originalFilename = uploaded.filename
   // beforeChange falls back to a previous filename when a size is cleared.
   // Point invalid derived entries at the verified original instead.
   const originalSize = {
@@ -120,7 +118,7 @@ export async function uploadOriginalEditorialMedia(
 }
 
 // Backward-compatible social-banner entry point. Hero covers pass their actual
-// dimensions to the same durable Blob upload path instead of relying on
+// dimensions to the same durable object-store upload path instead of relying on
 // Payload's concurrent derivative-upload metadata (which can point to 404s).
 export function uploadOriginalSocialMedia(
   req: PayloadRequest,
