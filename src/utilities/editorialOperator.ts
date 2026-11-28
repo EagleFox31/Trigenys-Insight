@@ -1,5 +1,7 @@
 import 'server-only'
 
+import { cloudflareAccessHeaders } from './editorialAccessHeaders'
+
 export type OperatorRunSummary = {
   id: string
   vertical_key: string
@@ -30,17 +32,18 @@ function apiConfig() {
     throw new Error('Editorial OS operator integration is not configured.')
   }
 
-  return { baseURL, token }
+  return { baseURL, token, accessHeaders: cloudflareAccessHeaders() }
 }
 
 async function operatorFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const { baseURL, token } = apiConfig()
+  const { baseURL, token, accessHeaders } = apiConfig()
   const response = await fetch(`${baseURL}${path}`, {
     ...init,
     cache: 'no-store',
     headers: {
       Accept: 'application/json',
       Authorization: `Bearer ${token}`,
+      ...accessHeaders,
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...init?.headers,
     },
