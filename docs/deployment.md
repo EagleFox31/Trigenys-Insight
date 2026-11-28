@@ -130,7 +130,7 @@ node scripts/deploy-vps.mjs --apply --caddy       # also install the Caddy site,
 What `--apply` does, in order:
 
 1. It refuses to deploy when the VPS has less than `minAvailableMB` (800) of memory available, as read from `free -m`.
-2. It builds the image on this machine in the `insight-capped` buildx builder (3 GB, 4 CPUs). `docker buildx build` ignores `--memory`, so the cap lives on the builder.
+2. It builds the image on this machine in a capped buildx builder named after its caps (`insight-capped-5g-3cpu`, see the build memory exception below). `docker buildx build` ignores `--memory`, so the cap lives on the builder.
 3. With `--migrate`, it runs migrations from the `migrate` image on this machine (1 GB, 2 CPUs), against `DATABASE_URL_UNPOOLED`.
 4. It runs `docker save | ssh docker load`. This step is skipped when the VPS already has that tag.
 5. It writes `compose.yml` and `.env` (mode 600) under `/opt/trigenys-insight`, only when their content changes.
@@ -196,3 +196,7 @@ IndexNow support is optional and server-side only.
 IndexNow is a change-notification protocol. A successful response means the URL notification was received; it does not guarantee crawling or indexing. Google does not currently use IndexNow.
 
 > Keep `INDEXNOW_KEY` server-side. Do not prefix the key with `NEXT_PUBLIC_` or expose it to client bundles.
+
+## Build memory exception
+
+The local image build is capped at 5 GB and 3 CPUs (`build` in `deploy/vps/deploy.config.json`), above the usual 3 GB Docker cap. `next build` with Turbopack was killed at 3 GB, even with the Node heap lowered to 2 GB, and Next 16 has no Turbopack memory limit. The cap still bounds the build. Check free RAM before a deploy. The builder name includes its caps, so a cap change creates a new builder; remove old ones with `docker buildx rm`.

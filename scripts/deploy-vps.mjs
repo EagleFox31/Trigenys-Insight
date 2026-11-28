@@ -97,8 +97,13 @@ function imageId(ref, remote) {
   return result.status === 0 ? String(result.stdout).trim() || null : null
 }
 
+// The builder name carries its caps: changing build.memory or build.cpus creates a new
+// capped builder instead of silently reusing one with the old limits.
+const builderName = () => `${config.build.builder}-${config.build.memory}-${config.build.cpus}cpu`
+
 function ensureBuilder() {
-  const { builder, memory, cpus } = config.build
+  const { memory, cpus } = config.build
+  const builder = builderName()
   if (run('docker', ['buildx', 'inspect', builder]).status === 0) return
   must(
     run('docker', [
@@ -130,7 +135,7 @@ function build(target, ref) {
         'buildx',
         'build',
         '--builder',
-        config.build.builder,
+        builderName(),
         '--platform',
         config.platform,
         '--target',

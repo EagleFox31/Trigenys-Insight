@@ -11,8 +11,8 @@
   "minAvailableMB": 800,
   "build": {
     "builder": "insight-capped",
-    "memory": "3g",
-    "cpus": 4
+    "memory": "5g",
+    "cpus": 3
   },
   "migrate": {
     "memory": "1g",

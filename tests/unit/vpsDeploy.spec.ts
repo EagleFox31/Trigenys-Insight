@@ -248,7 +248,7 @@ describe('deploy arguments and files', () => {
     expect(compose).not.toMatch(/build:/)
     const deploy = JSON.parse(read('../../deploy/vps/deploy.config.json'))
     expect(deploy.minAvailableMB).toBe(800)
-    expect(deploy.build).toMatchObject({ memory: '3g', cpus: 4 })
+    expect(deploy.build).toMatchObject({ memory: '5g', cpus: 3 })
     const dockerfile = read('../../Dockerfile')
     expect(dockerfile).toMatch(/^USER node$/m)
     expect(dockerfile).toMatch(/^HEALTHCHECK /m)
