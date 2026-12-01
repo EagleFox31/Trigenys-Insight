@@ -4,6 +4,7 @@ import { articleViewSummary } from '@/lib/articleViews/store'
 import { getArticleViews } from './articleViews'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
+import { resolveMediaStorage } from '@/storage/config'
 import { uploadOriginalEditorialMedia, uploadOriginalSocialMedia } from './socialMediaUpload'
 import { changePublicationSchedule, listPublicationSchedules } from './scheduling'
 import { applySlugChange, planSlugChange, resolveAutomationSlugAlias } from './slugManagement'
@@ -130,7 +131,7 @@ export async function executeEditorialOperation(
     const name = `automation-${createHash('sha256').update(data).update(input.alt).digest('hex')}.${extension}`
     // Use one canonical, durable stored original for both Hero and social media.
     // Payload's parallel derivative hooks may otherwise persist a 404 as media.url.
-    if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+    if (resolveMediaStorage().kind !== 'local') {
       if (metadata.width === 1080 && metadata.height === 1350) {
         if (/archive/i.test(input.filename))
           throw new EditorialError(422, 'social_asset_archived_or_missing')
