@@ -30,6 +30,7 @@ curl --fail --location --retry 2 --max-time 300 \
 printf '%s  %s\n' "$insight_archive_sha" "$insight_tmp/image.tar.gz" | sha256sum --check -
 gzip -dc "$insight_tmp/image.tar.gz" | docker load
 [[ "$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$insight_image")" == "$insight_sha" ]] || { echo "Image revision mismatch. Nothing deployed."; exit 1; }
+insight_new_id=$(docker image inspect -f '{{.Id}}' "$insight_image")
 [[ "$(docker inspect -f '{{.Image}}' insight)" == "$insight_old_id" ]] || { echo "Concurrent deployment detected. Nothing replaced."; exit 1; }
 insight_compose=(docker compose --project-directory "$insight_dir" -f "$insight_dir/compose.yml")
 insight_new_ok=false
@@ -41,7 +42,12 @@ if INSIGHT_IMAGE="$insight_image" "${insight_compose[@]}" up -d --no-deps --pull
     sleep 5
   done
 fi
-if [[ "$insight_new_ok" != true ]]; then
+insight_running_id=$(docker inspect -f '{{.Image}}' insight)
+if [[ "$insight_running_id" != "$insight_new_id" && "$insight_running_id" != "$insight_old_id" ]]; then
+  echo "Another image is now running; preserving that concurrent deployment."
+  exit 1
+fi
+if [[ "$insight_new_ok" != true || "$insight_running_id" != "$insight_new_id" ]]; then
   echo "New image did not become healthy; restoring the previous image."
   INSIGHT_IMAGE="$insight_old_id" "${insight_compose[@]}" up -d --no-deps --pull never insight
   exit 1
