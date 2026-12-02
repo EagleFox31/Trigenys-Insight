@@ -5,6 +5,36 @@ import { readEnvFileValue } from './migrationAccess.mjs'
 
 export const STORAGE_MODES = ['vercel-blob', 's3-keys', 'gateway']
 
+// The deployed connection is authoritative. A later deployment must never undo
+// a reviewed database migration or credential rotation by querying Neon again.
+export function resolveDatabaseConnections({ current, initialize }) {
+  const databaseURL = current.get('DATABASE_URL')?.trim()
+  const directDatabaseURL = current.get('DATABASE_URL_UNPOOLED')?.trim()
+  if (databaseURL || directDatabaseURL) {
+    if (!databaseURL || !directDatabaseURL)
+      throw new Error('VPS database configuration is incomplete: both database URL keys are required')
+    validateDatabaseURL(databaseURL)
+    validateDatabaseURL(directDatabaseURL)
+    return { databaseURL, directDatabaseURL }
+  }
+  const initial = initialize()
+  validateDatabaseURL(initial.databaseURL)
+  validateDatabaseURL(initial.directDatabaseURL)
+  return initial
+}
+
+function validateDatabaseURL(value) {
+  // Never include a connection string in an error: it contains a password.
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('Invalid database connection URL')
+  }
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname || url.pathname === '/')
+    throw new Error('Invalid database connection URL')
+}
+
 /** @param {string[]} argv */
 export function parseDeployArgs(argv) {
   const opts = {

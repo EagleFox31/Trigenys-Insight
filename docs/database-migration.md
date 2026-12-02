@@ -1,0 +1,168 @@
+# Insight : réduction du compute et sortie de Neon
+
+## État vérifié le 2 décembre 2026
+
+La base `trigenys_insight` du projet `little-hall-51748511`, branche
+`br-gentle-butterfly-b1z9ve9k`, est en PostgreSQL 17.12. Elle occupe
+44 253 184 octets (42,2 Mio / 44,3 Mo). Seule l'extension standard `plpgsql`
+est installée : aucune extension propriétaire Neon n'a été trouvée.
+
+Les 1 000 dernières opérations couvrent le 24 novembre au 2 décembre.
+Le 1er décembre UTC comporte 98 démarrages et 98 suspensions de compute,
+soit environ 15,98 heures entre les événements appariés. Ce sont des heures
+de fonctionnement, **pas** des CU-heures ni une reconstitution de facture.
+La taille du compute réellement utilisée pendant ces périodes manque.
+Le plafond configuré est de 2 CU, le minimum de 0,25 CU. Les trois autres
+endpoints du projet étaient inactifs lors du contrôle.
+
+Jennifer a changé son plan pour Free le 2 décembre. L'état Free est expliqué
+par ce changement ; il ne contredit pas les 5 dollars signalés avant celui-ci.
+L'API de consommation n'était pas accessible avec le plan Free lors du
+précédent contrôle. Ne pas attribuer la facture de l'organisation entière à
+Insight sans ventilation. `pg_stat_statements` est absent : les statistiques
+cumulatives des tables ne permettent pas d'attribuer la facture à une requête.
+
+Mesures VPS fournies par Jennifer : 3 819 Mo RAM, 1 860 Mo disponibles,
+12 Go de disque libres ; swap 1 856/2 047 Mo utilisé. Ces valeurs sont une
+observation, pas une réservation permanente de ressources.
+
+## Réduction des lectures, indépendante du fournisseur
+
+- Accueil FR/EN : cache anonyme d'une heure, séparé par langue ; limite 20,
+  profondeur 1, colonnes utiles seulement. Le corps reste lu pour conserver
+  le contrôle de présence de la traduction. Les erreurs ne sont pas mises
+  en cache comme un résultat vide.
+- Publication, dépublication, suppression, modification d'une image, d'un
+  auteur ou d'une catégorie : expiration immédiate du cache d'accueil.
+  Les lectures CMS, les brouillons et les exports sociaux ne sont pas cachés.
+- Le nom public d'un même auteur est lu une fois par requête, avec une
+  projection `name` ; aucun dossier utilisateur complet n'est conservé.
+- Les archives/recherches utilisent déjà des limites, et les flux/sitemaps
+  ont déjà un cache. Le dossier auteur reste plafonné à 1 000 articles.
+  Les pages de rubriques paginent par 100. Ces plafonds ne sont pas une
+  preuve de faible consommation : mesurer leur trafic avant une suite.
+- Les lectures de recommandations d'articles restent un chantier séparé.
+  Elles demandent aujourd'hui plus de champs que leur rendu n'en utilise.
+- Aucun index n'a été ajouté sur la seule base de scans de petites tables.
+  Aucun réglage Neon n'a été modifié, aucune extension installée et aucune
+  statistique remise à zéro.
+
+Le déploiement conserve désormais les deux URL de base déjà sur le VPS.
+Neon n'est consulté que si **aucune** n'est présente au premier déploiement.
+Une configuration partielle ou invalide est refusée sans afficher les secrets.
+Une migration validée ne sera donc pas annulée par un déploiement ultérieur.
+
+## Cible retenue pour la préparation
+
+PostgreSQL 17 dédié à Insight sur le VPS existant, volume persistant distinct,
+maximum 512 Mio RAM, swap du conteneur désactivé, 1 CPU, pool applicatif 5.
+Ne pas réutiliser les bases Auth, LSS, Précis ou GED : leurs données et leur
+cycle de vie doivent rester indépendants.
+
+Utiliser l'image officielle `postgres:17-bookworm`, puis enregistrer et fixer
+son digest réellement téléchargé avant la mise en production. Réglages de
+départ à éprouver : `shared_buffers=64MB`, `work_mem=2MB`,
+`maintenance_work_mem=64MB`, `max_connections=20`. Ne pas désactiver `fsync`,
+`full_page_writes` ou `synchronous_commit` pour gagner de la mémoire.
+
+La base ne publie aucun port sur l'hôte. Elle rejoint uniquement le réseau
+Docker d'Insight sous un alias stable. Le compte applicatif dédié possède
+sa base mais n'est ni superutilisateur, ni créateur de rôles ou de bases.
+Le secret administrateur est distinct et conservé en fichier privé.
+Le conteneur et le volume doivent survivre aux déploiements de l'application
+et à son `--remove-orphans` : utiliser un projet Compose distinct.
+
+Cette cible évite une facturation supplémentaire au compute, mais utilise
+la capacité déjà payée du VPS et demande sauvegardes et maintenance. Son
+coût d'exploitation n'est pas nul. Aucun abonnement nouveau n'est nécessaire.
+
+## Répétition obligatoire avant bascule
+
+Le helper `scripts/rehearse-insight-postgres.py` est destiné au terminal SSH du
+VPS, avec `sudo python3`. Par défaut il lit la configuration du conteneur et
+les ressources puis affiche uniquement le plan. Avec `--rehearse`, il crée un
+dump privé et une restauration **isolée sans réseau ni port**, plafonnée à
+512 Mio, puis arrête cette base. Il ne modifie ni `.env`, ni l'application,
+ni la source Neon. Il conserve dump, SHA256 et rapport dans
+`/opt/trigenys-insight/database-rehearsals/DATE/`, droits 0700/0600.
+Il fixe l'ID d'image téléchargé et refuse une source autre que l'endpoint
+direct Insight contrôlé. La répétition consomme environ un téléchargement de
+l'image PostgreSQL et un export compressé de la petite base, sur le VPS.
+Le rapport distingue restauration réussie et comparaison finale complète :
+aucune répétition ne vaut autorisation automatique de basculer en production.
+
+1. Relever de nouveau RAM, disque, image et réseau réellement utilisés.
+   Exiger au moins 1 200 Mo disponibles et 4 Go libres ; limiter les clients
+   de copie à 256 Mo et la nouvelle base à 512 Mo. Pas de build sur le VPS.
+2. Créer une base de répétition isolée, non exposée, avec un volume propre et
+   des secrets aléatoires. Ne pas écraser une base ou un volume déjà présent.
+3. Depuis le VPS, effectuer un `pg_dump -Fc --no-owner --no-acl` complet via
+   la connexion **directe**. Transmettre les identifiants par environnement ou
+   fichier privé, jamais par argument, console ou conversation.
+4. Conserver le dump sous un dossier 0700, fichier 0600 ; calculer son SHA256.
+   Ne jamais envoyer le dump, les URL ou l'environnement dans GitHub,
+   des logs CI, le bucket public de médias ou une Library non chiffrée.
+5. Restaurer le dump dans la base vide avec `pg_restore --no-owner --no-acl
+   --single-transaction --exit-on-error`. Relever le résultat et les ressources.
+6. Utiliser `scripts/verify-database-copy.mjs` avec `SOURCE_DATABASE_URL` et
+   `TARGET_DATABASE_URL` en environnement privé. Il ouvre des transactions
+   de lecture seule et compare toutes les tables publiques : nombre de lignes,
+   empreintes SHA256 ordonnées, séquences, colonnes, contraintes et index.
+   Aucun contenu, jeton ou mot de passe ne figure dans le rapport.
+7. Les écritures concurrentes peuvent légitimement faire diverger une copie
+   de son origine. La vérification finale exige une source quiescente ; une
+   simple égalité des nombres de lignes ne valide jamais la restauration.
+8. Vérifier aussi le propriétaire et les droits du rôle applicatif, les pages
+   FR/EN, les médias publics, les lectures CMS et les exports Buffer sur une
+   instance privée. Les sauvegardes ne copient pas les images R2, qui restent
+   à leurs URL existantes. Aucun export social n'est recréé.
+
+La CI `Database copy verification` n'utilise que des données factices et un
+PostgreSQL 17 jetable. Elle teste un vrai dump/restauration et exige le rejet
+d'un contenu changé à nombre de lignes égal, d'une séquence retardée et d'une
+clé étrangère absente. Ce test ne remplace pas une restauration du stock réel.
+
+## Bascule contrôlée et retour arrière
+
+La préparation et les lectures ci-dessus ne basculent pas la production.
+Après réussite de la répétition et vérification d'une sauvegarde hors du VPS,
+faire approuver le créneau de maintenance et le résultat concret.
+
+1. Geler tous les writers, y compris l'application, les publications différées
+   et le tracking. Le worker externe ne doit pas pouvoir écrire pendant la copie.
+   Conserver les jobs/export IDs ; les réservations ne sont ni annulées ni déplacées.
+2. Faire le dump final de la source arrêtée en écriture, restaurer une cible vide,
+   vérifier les empreintes et séquences, puis lancer `ANALYZE` sur la cible.
+3. Conserver une copie privée de `.env` et les identifiants des images ; changer
+   uniquement les deux URL de base. Conserver `PAYLOAD_SECRET`, OAuth, Buffer,
+   clés stables, slugs, versions, sources, IDs et langues. Ne pas lancer de
+   migration de schéma Payload pour une simple copie PostgreSQL vers PostgreSQL.
+4. Tester l'application sur un port **loopback privé distinct**, avant de rendre
+   l'ingress public et les writers à nouveau accessibles. Le healthcheck `/`
+   qui renvoie une redirection ne suffit pas : lire les pages FR/EN et le CMS.
+5. Avant réouverture aux écritures, un échec permet de restaurer les URL Neon.
+   **Après la première écriture sur la nouvelle base, ce retour n'est plus sûr** :
+   geler les writers et recopier/réconcilier les nouvelles données avant toute
+   inversion. Ne jamais prétendre qu'un simple changement d'URL suffit alors.
+6. Conserver la source Neon et son accès privés pendant la période de contrôle.
+   Ne supprimer aucun projet, branche, rôle, volume ou ancien dump dans ce suivi.
+
+Avant réouverture, configurer une sauvegarde quotidienne chiffrée hors du VPS,
+avec destination privée et clé de récupération conservée séparément, rétention
+définie et test de restauration. Le bucket public `trigenys-insight-media` est
+formellement exclu comme destination de sauvegarde de la base.
+Une sauvegarde locale seule ne protège pas contre la perte du VPS.
+
+## Vérifier la baisse réelle
+
+Noter l'heure du déploiement des optimisations, puis comparer à trafic comparable
+les réveils/temps actifs Neon et les requêtes applicatives. La réduction de
+lectures testée en CI n'est pas un pourcentage de facture économisé.
+Après une bascule réellement validée, surveiller RAM, swap, CPU, latence,
+connexions PostgreSQL et sauvegardes. La migration n'est terminée qu'après ces
+contrôles réels, pas à l'ouverture de la PR.
+
+Références : [Neon — coûts](https://neon.com/docs/introduction/cost-optimization),
+[PostgreSQL 17 — sauvegardes](https://www.postgresql.org/docs/17/backup-dump.html),
+[Next.js — cache](https://nextjs.org/docs/app/api-reference/functions/unstable_cache),
+[expiration immédiate](https://nextjs.org/docs/app/api-reference/functions/revalidateTag).
