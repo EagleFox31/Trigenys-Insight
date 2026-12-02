@@ -191,3 +191,6 @@ Références : [Neon — coûts](https://neon.com/docs/introduction/cost-optimiz
 [PostgreSQL 17 — sauvegardes](https://www.postgresql.org/docs/17/backup-dump.html),
 [Next.js — cache](https://nextjs.org/docs/app/api-reference/functions/unstable_cache),
 [expiration immédiate](https://nextjs.org/docs/app/api-reference/functions/revalidateTag).
+
+Le montage de confiance concerne uniquement les clients de copie éphémères ;
+le conteneur applicatif et ses URL de base restent inchangés pendant l'essai.
