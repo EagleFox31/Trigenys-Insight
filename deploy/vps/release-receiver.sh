@@ -26,8 +26,8 @@ healthy() {
     curl --silent --show-error --fail --max-time 8 --output /dev/null https://insight.trigenys.com/fr
 }
 wait_healthy() {
-  local expected="$1"
-  for ((i=0;i<36;i++)); do
+  local expected="$1" deadline=$((SECONDS+180))
+  while (( SECONDS < deadline )); do
     if healthy "$expected"; then return 0; fi
     sleep 5
   done
@@ -54,8 +54,11 @@ cleanup() {
   if (( rc != 0 && switched == 1 )); then
     printf 'Deployment failed; rolling back to %s\n' "$old" >&2
     if switch_image "$old" && wait_healthy "$old_id"; then
-      atomic_marker DEPLOYED_IMAGE "$old"
-      printf 'Rollback healthy; release remains failed.\n' >&2
+      if atomic_marker DEPLOYED_IMAGE "$old"; then
+        printf 'Rollback healthy; release remains failed.\n' >&2
+      else
+        printf 'CRITICAL: rollback healthy but deployment marker update failed.\n' >&2
+      fi
     else
       printf 'CRITICAL: rollback not healthy; operator action required.\n' >&2
     fi
@@ -80,7 +83,7 @@ main() {
   [[ "$old" =~ ^trigenys-insight:[0-9a-f]{12,40}$ ]] || die 'unrecognized current image'
   [[ "$old_id" =~ ^sha256:[0-9a-f]{64}$ ]] || die 'invalid current image ID'
   old_health=$(docker inspect --format '{{.State.Health.Status}}' insight)
-  [[ "$old_health" == healthy ]] || die 'current deployment is not healthy; recover before release'
+  [[ "$old_health" == healthy ]] && healthy "$old_id" || die 'current deployment is not healthy; recover before release'
   if [[ "$mode" == status && "$header" == status ]]; then
     printf '%s %s\n' "$old" "$(compose_hash)"
     return

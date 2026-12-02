@@ -27,4 +27,15 @@ trap 'rm -rf "$tmp"' EXIT
 ) && exit 1 || [[ $? == 42 ]]
 [[ "$(cat "$tmp/switched-to")" == "trigenys-insight:d43c589b8630" ]]
 [[ "$(cat "$tmp/DEPLOYED_IMAGE")" == "trigenys-insight:d43c589b8630" ]]
+[[ -z "$(find "$tmp" -maxdepth 1 -type f ! -name switched-to ! -name DEPLOYED_IMAGE -print)" ]]
+(
+  cd "$tmp"
+  switched=1
+  old="trigenys-insight:d43c589b8630"
+  old_id="sha256:$digest"
+  switch_image() { return 1; }
+  wait_healthy() { return 1; }
+  trap cleanup EXIT
+  exit 43
+) && exit 1 || [[ $? == 43 ]]
 echo 'VPS release protocol and rollback handler checks passed'
