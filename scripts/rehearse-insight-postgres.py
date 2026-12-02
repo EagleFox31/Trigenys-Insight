@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import time
@@ -39,13 +40,69 @@ def capacity(available_mib, free_bytes):
         raise RuntimeError('Rehearsal needs 1200 MiB available RAM and 4 GiB free disk')
 
 
+def safe_failure(stderr, returncode):
+    """Classify locally; never return child messages or connection values."""
+    message = (stderr or b'').decode('utf-8', errors='replace').lower()
+    checks = [
+        ('client_memory_limit', returncode == 137),
+        ('server_version_mismatch', 'server version mismatch' in message),
+        ('channel_binding_failed', 'channel binding' in message),
+        ('tls_root_certificate', 'root certificate' in message),
+        ('tls_certificate_verification', 'certificate verify failed' in message or
+         'certificate verification failed' in message),
+        ('tls_hostname_verification', 'does not match host name' in message),
+        ('authentication_failed', 'password authentication failed' in message or
+         'no password supplied' in message),
+        ('server_access_rejected', 'no pg_hba.conf entry' in message),
+        ('database_permissions', 'permission denied' in message or 'must be owner' in message),
+        ('dns_resolution_failed', 'could not translate host name' in message or
+         'name or service not known' in message),
+        ('network_timeout', 'timeout expired' in message or 'connection timed out' in message),
+        ('connection_refused', 'connection refused' in message),
+        ('connection_limit', 'too many connections' in message or
+         'remaining connection slots' in message),
+        ('neon_endpoint_unavailable', 'quota' in message or 'endpoint is disabled' in message),
+        ('docker_run_failed', returncode == 125),
+    ]
+    return dict(category=next((name for name, matched in checks if matched),
+                              'postgresql_or_docker_error_unclassified'), exitCode=returncode)
+
+
 def docker(args, *, env=None, stdin=None, stdout=None, timeout=180):
     # Never inherit child output: SQL errors can include private row contents.
     result = subprocess.run(['docker', *args], input=stdin, stdout=stdout or subprocess.PIPE,
                             stderr=subprocess.PIPE, env=env, timeout=timeout, check=False)
     if result.returncode:
-        raise RuntimeError('Docker/PostgreSQL step failed; credentials and SQL output withheld')
+        raise RuntimeError('Docker/PostgreSQL step failed: ' +
+                           json.dumps(safe_failure(result.stderr, result.returncode)))
     return result.stdout or b''
+
+
+def diagnose(image_id, source):
+    """Use an existing image and read-only clients; create no dump or database."""
+    limits = ['--rm', '--memory=256m', '--memory-swap=256m', '--cpus=1']
+    version = docker(['run', *limits, '--network=none', image_id, 'pg_dump', '--version'])
+    match = re.search(rb'PostgreSQL\) (\d+(?:\.\d+){1,2})', version)
+    if not match:
+        raise RuntimeError('Could not read the PostgreSQL client version safely')
+    source = dict(source, PGOPTIONS='-c default_transaction_read_only=on')
+    environment = dict(os.environ, **source)
+    pg_env = [arg for name in source for arg in ('-e', name)]
+    connection = json.loads(docker([
+        'run', *limits, *pg_env, image_id, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c',
+        "SELECT json_build_object('serverVersionNum', current_setting('server_version_num')::int,"
+        " 'readOnly', current_setting('default_transaction_read_only'));"], env=environment))
+    # Only the integer version and fixed read-only flag may leave this process.
+    report = dict(clientVersion=match.group(1).decode('ascii'),
+                  serverVersionNum=int(connection['serverVersionNum']),
+                  readOnly=connection['readOnly'] == 'on', connectionSucceeded=True)
+    if not report['readOnly']:
+        raise RuntimeError('Diagnostic connection was not read-only')
+    print(json.dumps(report), flush=True)
+    docker(['run', *limits, *pg_env, image_id, 'pg_dump', '-Fc', '--schema-only',
+            '--no-owner', '--no-acl'], env=environment, stdout=subprocess.DEVNULL)
+    print(json.dumps(dict(schemaDumpSucceeded=True, applicationChanged=False,
+                          productionCutover=False)), flush=True)
 
 
 def available_memory():
@@ -57,7 +114,9 @@ def available_memory():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rehearse', action='store_true', help='Create a private dump and isolated disposable restore')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--rehearse', action='store_true', help='Create a private dump and isolated disposable restore')
+    mode.add_argument('--diagnose', action='store_true', help='Read-only connection/schema checks; no dump or restore')
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise RuntimeError('Run on the VPS using sudo; do not copy secrets into this command')
@@ -70,12 +129,17 @@ def main():
         free = shutil.disk_usage('/opt/trigenys-insight').free
         memory = available_memory()
         capacity(memory, free)
-        plan = dict(mode='rehearsal' if args.rehearse else 'plan',
+        plan = dict(mode='diagnostic' if args.diagnose else 'rehearsal' if args.rehearse else 'plan',
                     source='trigenys_insight / reviewed Neon production endpoint',
                     availableMiB=memory, freeDiskGiB=round(free / 1024 ** 3, 1),
                     targetMemoryMiB=512, clientMemoryMiB=256, publishedPorts=0,
                     applicationChanged=False)
         print(json.dumps(plan), flush=True)
+        if args.diagnose:
+            # The earlier attempt already pulled this image. Do not download again.
+            image = json.loads(docker(['image', 'inspect', IMAGE]))[0]
+            diagnose(image['Id'], source)
+            return
         if not args.rehearse:
             return
         # Immutable local image ID is used after the official tag was resolved.

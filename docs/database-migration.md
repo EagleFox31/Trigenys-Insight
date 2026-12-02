@@ -78,6 +78,19 @@ coût d'exploitation n'est pas nul. Aucun abonnement nouveau n'est nécessaire.
 
 ## Répétition obligatoire avant bascule
 
+La première tentative réelle du 2 décembre a passé les gardes de ressources
+(1 975 Mio disponibles, 10 Gio libres) puis échoué pendant `pg_dump`, avant
+la création de la cible de restauration. La cause précise n'était pas exposée
+par l'ancien message générique. L'application n'a pas basculé ; un dump
+partiel éventuel ne constitue pas une sauvegarde validée.
+
+Le mode `--diagnose` utilise uniquement l'image PostgreSQL déjà présente.
+Il vérifie la connexion en lecture seule puis un export de schéma jeté,
+sans téléchargement, fichier de dump ni base supplémentaire. Il rapporte
+les versions client/serveur et une catégorie d'erreur fixe, sans stderr brut,
+URL, identifiant ou mot de passe. Ne pas réduire TLS ou le channel binding
+pour contourner un échec : utiliser le résultat réel pour traiter sa cause.
+
 Le helper `scripts/rehearse-insight-postgres.py` est destiné au terminal SSH du
 VPS, avec `sudo python3`. Par défaut il lit la configuration du conteneur et
 les ressources puis affiche uniquement le plan. Avec `--rehearse`, il crée un
