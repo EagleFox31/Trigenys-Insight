@@ -314,7 +314,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Prepare a Buffer draft from an already public translated article. Choose a live LinkedIn/Facebook channelId, platform-adapted text and stable idempotencyKey. Optional socialMediaId explicitly selects a reviewed CMS social banner for this article, locale and channel (1080x1350 PNG/JPEG/WebP, max 3 MiB, alt and public HTTPS URL); never modifies heroImage. Omission retains the legacy public-cover fallback for draft creation only; scheduling requires a reviewed social banner. Without text, uses a basic title/excerpt/UTM-link template. Uses the public version, never a private revision. Worker delivery creates only a draft, never schedules or publishes. Confirm remote ID and actual Buffer media through insight_buffer_list_posts.",
+      "description": "Prepare a Buffer draft from an already public translated article. Choose a live LinkedIn/Facebook/Threads channelId, platform-adapted text (Threads: at most 500 UTF-8 bytes and five links) and stable idempotencyKey. Optional socialMediaId explicitly selects a reviewed CMS social banner for this article, locale and channel (1080x1350 PNG/JPEG/WebP, max 3 MiB, alt and public HTTPS URL); never modifies heroImage. Omission retains the legacy public-cover fallback for draft creation only; scheduling requires a reviewed social banner. Without text, uses a basic title/excerpt/UTM-link template. Uses the public version, never a private revision. Worker delivery creates only a draft, never schedules or publishes. Confirm remote ID and actual Buffer media through insight_buffer_list_posts.",
       "execution": {
         "taskSupport": "forbidden"
       },
