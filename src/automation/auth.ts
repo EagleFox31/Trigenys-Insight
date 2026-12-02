@@ -12,6 +12,16 @@ export function authorizedEditorialRequest(authorization: string | null): boolea
   return timingSafeEqual(actual, Buffer.from(expected, 'hex'))
 }
 
+// Dedicated credential for Studio inventory only. It does not authorize MCP,
+// publishing, edits, scheduling, or any other automation operation.
+export function authorizedStudioInventoryRequest(authorization: string | null): boolean {
+  if (!authorization?.startsWith('Bearer ')) return false
+  const expected = process.env.INSIGHT_STUDIO_INVENTORY_TOKEN_SHA256?.trim()
+  if (!expected || !/^[a-f0-9]{64}$/i.test(expected)) return false
+  const actual = createHash('sha256').update(authorization.slice(7).trim()).digest()
+  return timingSafeEqual(actual, Buffer.from(expected, 'hex'))
+}
+
 export function authorizedEditorialSession(req: Pick<PayloadRequest, 'headers' | 'user'>): boolean {
   if (!req.user) return false
   const origin = req.headers.get('origin')
