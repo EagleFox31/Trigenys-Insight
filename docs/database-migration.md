@@ -113,6 +113,16 @@ l'image PostgreSQL et un export compressé de la petite base, sur le VPS.
 Le rapport distingue restauration réussie et comparaison finale complète :
 aucune répétition ne vaut autorisation automatique de basculer en production.
 
+La répétition réelle `20261202T145449Z` a ensuite réussi sur le VPS. Le client
+et le serveur sont en 17.12 ; l'archive de 6 391 254 octets a été restaurée
+dans la cible isolée, puis cette cible a été arrêtée. Le rapport compte
+132 articles, 256 lignes localisées, 129 exports sociaux, 517 sources,
+256 médias et zéro job. Empreinte SHA256 de l'archive :
+`9c7ae86bf120b03539453307307dc5cf07d0f04e8f298ef019335ad134327958`.
+L'application et Neon n'ont pas changé. La source étant restée accessible
+en écriture, ce succès ne prouve pas encore l'égalité finale des empreintes
+et séquences ; il ne constitue ni une bascule ni une sauvegarde hors VPS.
+
 1. Relever de nouveau RAM, disque, image et réseau réellement utilisés.
    Exiger au moins 1 200 Mo disponibles et 4 Go libres ; limiter les clients
    de copie à 256 Mo et la nouvelle base à 512 Mo. Pas de build sur le VPS.
@@ -146,6 +156,65 @@ clé étrangère absente. Ce test ne remplace pas une restauration du stock rée
 Un test TLS supplémentaire crée uniquement une PKI et un serveur PostgreSQL
 jetables dans le runner : CA approuvée acceptée, CA inconnue et mauvais nom
 d'hôte refusés. Il utilise les mêmes clients avec leur montage de confiance.
+
+## Sauvegarde chiffrée avant bascule
+
+Le bucket Standard `trigenys-insight-backups-private`, compte Cloudflare
+existant `28007ba3301ed34cfeb04c2a19b68e9f`, a été créé le 2 décembre pour
+les sauvegardes uniquement. L'accès `r2.dev` est désactivé et aucun domaine
+personnalisé n'est attaché. Sa création ne signifie pas qu'une archive y a
+déjà été déposée. Ne pas créer de route publique ou y associer le Worker médias.
+
+`scripts/backup-insight-rehearsal.py` sauvegarde seulement une archive de
+répétition déjà restaurée avec succès. Il ne se connecte à aucune base,
+ne relit pas Neon, ne redémarre pas l'application et ne change pas `.env`.
+Il vérifie le rapport, le format PGDMP et les empreintes avant l'envoi.
+Le client officiel Restic 0.20.0, téléchargé sur le VPS, est fixé à son ID
+d'image réel puis plafonné à 256 Mio sans swap et 1 CPU. Tous les fichiers
+sources, le mot de passe et les certificats Ubuntu sont montés en lecture
+seule ; TLS n'est pas réduit et les sorties privées restent masquées.
+
+Dans Cloudflare R2 > Manage API tokens, créer un accès **Object Read & Write**
+limité à ce seul bucket. Saisir l'Access Key ID et le Secret Access Key dans
+les invites masquées du terminal SSH, jamais dans la conversation, une commande
+ou GitHub. Choisir un mot de passe de sauvegarde long, puis le conserver aussi
+dans un gestionnaire de mots de passe hors du VPS. Les identifiants et la clé
+locale restent dans `database-backups/` sous droits 0700/0600. Ils ne changent
+pas les secrets du site ou du Worker médias.
+
+Après installation du helper revu sur le VPS :
+
+```bash
+sudo python3 /chemin/backup-insight-rehearsal.py --plan 20261202T145449Z
+sudo python3 /chemin/backup-insight-rehearsal.py --setup --backup 20261202T145449Z
+```
+
+`--setup` initialise uniquement un dépôt absent. Une erreur de mot de passe,
+de jeton, de TLS ou de transport ne déclenche aucune réinitialisation.
+Si la première tentative a déjà conservé sa configuration privée, elle est
+réutilisée ; les clés existantes ne sont jamais écrasées. Les relances après
+initialisation utilisent `--backup RUN`, sans `--setup`.
+
+Un succès exige un snapshot confirmé, `restic check --read-data`, puis le
+téléchargement et le déchiffrement des trois fichiers dans des fichiers
+temporaires privés. Chaque empreinte doit être strictement identique.
+Le rapport `database-rehearsals/RUN/offsite-proof.json` n'est écrit qu'après
+ces contrôles et ne contient aucun secret. Un simple upload ne suffit pas.
+La CI réalise cet aller-retour sur un dépôt local et des données factices,
+réseau du client coupé, et vérifie le refus d'un mauvais mot de passe.
+Cela teste le client sans prétendre valider l'accès R2 réel du VPS.
+
+Cette première étape ne configure **pas encore** de sauvegarde quotidienne.
+Avant la bascule, installer et tester une sauvegarde quotidienne de la future
+base locale, puis une rétention de quatorze jours vérifiée. Conserver le
+snapshot de migration séparément. Utiliser les politiques Restic, jamais une
+expiration générique des objets R2 qui pourrait supprimer des blocs partagés.
+Aucune purge, suppression de snapshot ou règle d'expiration n'est effectuée
+par ce helper. La base source Neon et l'archive locale restent conservées.
+
+Références : [Restic — dépôt S3](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html#s3-compatible-storage),
+[Restic — scripts et codes de retour](https://restic.readthedocs.io/en/stable/075_scripting.html),
+[Cloudflare — accès S3](https://developers.cloudflare.com/r2/get-started/s3/).
 
 ## Bascule contrôlée et retour arrière
 
