@@ -55,4 +55,6 @@ jobs:
           POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
         run: python3 tests/postgres-tls-real.py
       - name: Verify encrypted backup and recovery on local disposable fixtures
-        run: python3 tests/restic-backup-real.py
+        # Match the VPS's root-owned 0600 files. A capability-free root client
+        # cannot read a different user's private files in the ordinary runner.
+        run: sudo python3 tests/restic-backup-real.py
