@@ -6,8 +6,11 @@ on:
       - scripts/verify-database-copy.mjs
       - scripts/rehearse-insight-postgres.py
       - scripts/tests/database-rehearsal.test.py
+      - scripts/backup-insight-rehearsal.py
+      - scripts/tests/database-backup.test.py
       - tests/database-copy-real.mjs
       - tests/postgres-tls-real.py
+      - tests/restic-backup-real.py
       - .github/workflows/database-copy-check.yml
 permissions:
   contents: read
@@ -17,7 +20,7 @@ concurrency:
 jobs:
   fixture-restore:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:17-bookworm
@@ -44,8 +47,12 @@ jobs:
           POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
         run: node tests/database-copy-real.mjs
       - name: Check VPS rehearsal safety guards
-        run: python3 scripts/tests/database-rehearsal.test.py
+        run: |
+          python3 scripts/tests/database-rehearsal.test.py
+          python3 scripts/tests/database-backup.test.py
       - name: Verify real PostgreSQL TLS trust and hostname rejection
         env:
           POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
         run: python3 tests/postgres-tls-real.py
+      - name: Verify encrypted backup and recovery on local disposable fixtures
+        run: python3 tests/restic-backup-real.py
