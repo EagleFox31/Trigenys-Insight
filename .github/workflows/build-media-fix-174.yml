@@ -1,0 +1,59 @@
+name: Build media fix 174 once
+
+'on':
+  push:
+    branches: [ops/build-media-fix-174-20261202]
+    paths: [.github/workflows/build-media-fix-174.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-insight-media-fix-174
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      INSIGHT_BUILD_SHA: d43c589b8630c3f62b40b23f051be102f551edc7
+      INSIGHT_IMAGE_REF: trigenys-insight:d43c589b8630
+    steps:
+      - name: Check out the approved production fix
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d43c589b8630c3f62b40b23f051be102f551edc7
+          persist-credentials: false
+      - name: Verify source and build on this temporary runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$INSIGHT_BUILD_SHA"
+          docker buildx create --name insight-media-fix-174 --driver docker-container \
+            --driver-opt memory=5g --driver-opt memory-swap=5g \
+            --driver-opt cpu-quota=300000 --driver-opt cpu-period=100000 --use
+          docker buildx build --builder insight-media-fix-174 --platform linux/amd64 \
+            --target runner --build-arg NEXT_PUBLIC_SERVER_URL=https://insight.trigenys.com \
+            --label "org.opencontainers.image.revision=$INSIGHT_BUILD_SHA" \
+            --load --tag "$INSIGHT_IMAGE_REF" .
+      - name: Package the exact image with integrity checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/insight-release
+          docker image inspect "$INSIGHT_IMAGE_REF" > /tmp/insight-release/image-inspect.json
+          docker save "$INSIGHT_IMAGE_REF" | gzip -1 > /tmp/insight-release/insight-image.tar.gz
+          test "$(stat --format=%s /tmp/insight-release/insight-image.tar.gz)" -lt 419430400
+          cd /tmp/insight-release
+          sha256sum insight-image.tar.gz > SHA256SUMS
+          printf "%s\n" "$INSIGHT_BUILD_SHA" > SOURCE_COMMIT
+          printf "Built approved source %s on a temporary runner. No production deployment or database migration was performed.\n" "$INSIGHT_BUILD_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the image briefly for the authorized VPS installation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: insight-media-fix-174-d43c589b8630
+          path: /tmp/insight-release/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
