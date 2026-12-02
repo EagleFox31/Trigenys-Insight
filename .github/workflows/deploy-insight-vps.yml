@@ -1,0 +1,163 @@
+name: Deploy Insight VPS
+
+on:
+  workflow_run:
+    workflows: [Quality]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# Never interrupt an in-flight production switch. A stale queued run exits
+# before build and again immediately before delivery.
+concurrency:
+  group: insight-vps-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: insight-vps-production
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      GH_TOKEN: ${{ github.token }}
+      VPS_HOST: ${{ vars.INSIGHT_VPS_HOST }}
+      VPS_USER: insight-deploy
+    steps:
+      - name: Verify exact current main and successful push CI
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" != "$RELEASE_SHA" ]]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "Superseded by a newer main; nothing deployed."
+            exit 0
+          fi
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quality.yml/runs" \
+            -X GET -f branch=main -f event=push -f status=success -f head_sha="$RELEASE_SHA" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"$RELEASE_SHA\" and .conclusion == \"success\" and .event == \"push\")] | length")
+          [[ "$count" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Exact main commit has no successful Quality push run"; exit 1; }
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+      - name: Checkout verified revision
+        if: steps.gate.outputs.deploy == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify VPS connectivity and compatibility before spending build minutes
+        if: steps.gate.outputs.deploy == 'true'
+        id: target
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.INSIGHT_VPS_DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.INSIGHT_VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] && [[ -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]] || {
+            echo "::error::Set VPS host, dedicated deploy key and verified host key in insight-vps-production"; exit 1;
+          }
+          umask 077
+          key="$RUNNER_TEMP/insight-deploy-key"; hosts="$RUNNER_TEMP/insight-known-hosts"
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
+          status=$(printf 'status\n' | ssh -T -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            "$VPS_USER@$VPS_HOST")
+          read -r current compose_hash extra <<< "$status"
+          [[ -z "${extra:-}" && "$current" =~ ^trigenys-insight:[0-9a-f]{12,40}$ && "$compose_hash" =~ ^[0-9a-f]{64}$ ]]
+          base="${current#*:}"
+          git cat-file -e "$base^{commit}"
+          git merge-base --is-ancestor "$base" "$RELEASE_SHA"
+          if ! git diff --quiet "$base" "$RELEASE_SHA" -- src/migrations; then
+            echo "::error::Database migrations changed since deployed revision; use the reviewed migration runbook first"
+            exit 1
+          fi
+          [[ "$(sha256sum deploy/vps/compose.yml | cut -d' ' -f1)" == "$compose_hash" ]] || {
+            echo "::error::VPS compose differs from reviewed configuration; reconcile it explicitly before deployment"; exit 1;
+          }
+          if [[ "$(git rev-parse "$base")" == "$RELEASE_SHA" ]]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "Exact revision already running and healthy."
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "compose_hash=$compose_hash" >> "$GITHUB_OUTPUT"
+      - name: Set up isolated Buildx
+        if: steps.target.outputs.needed == 'true'
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: |
+            memory=5g
+            memory-swap=5g
+            cpu-quota=300000
+            cpu-period=100000
+      - name: Build immutable runner image once (no production credentials)
+        if: steps.target.outputs.needed == 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: runner
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: trigenys-insight:${{ env.RELEASE_SHA }}
+          labels: org.opencontainers.image.revision=${{ env.RELEASE_SHA }}
+          build-args: NEXT_PUBLIC_SERVER_URL=https://insight.trigenys.com
+          cache-from: type=gha,scope=insight-vps-amd64
+          cache-to: type=gha,mode=max,scope=insight-vps-amd64,ignore-error=true
+      - name: Check image contract and prepare compressed transfer
+        if: steps.target.outputs.needed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="trigenys-insight:$RELEASE_SHA"
+          [[ "$(docker image inspect --format '{{.Config.User}}' "$ref")" == "node" ]]
+          [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" == "linux/amd64" ]]
+          [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" == "$RELEASE_SHA" ]]
+          docker image inspect --format '{{.Id}} {{.Size}}' "$ref" > "$RUNNER_TEMP/insight-image-meta"
+          docker save "$ref" | gzip -1 > "$RUNNER_TEMP/insight-image.tar.gz"
+      - name: Deliver verified image, wait for health or rollback
+        if: steps.target.outputs.needed == 'true'
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.INSIGHT_VPS_DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.INSIGHT_VPS_KNOWN_HOSTS }}
+          EXPECTED_PREVIOUS: ${{ steps.target.outputs.current }}
+          EXPECTED_COMPOSE: ${{ steps.target.outputs.compose_hash }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]] || {
+            echo "::notice::Superseded while building; no deployment"; exit 0;
+          }
+          umask 077
+          key="$RUNNER_TEMP/insight-deploy-key"; hosts="$RUNNER_TEMP/insight-known-hosts"
+          archive="$RUNNER_TEMP/insight-image.tar.gz"
+          trap 'rm -f "$key" "$hosts" "$archive" "$RUNNER_TEMP/insight-image-meta"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
+          read -r image_id image_size < "$RUNNER_TEMP/insight-image-meta"
+          bytes=$(stat -c '%s' "$archive")
+          checksum=$(sha256sum "$archive" | cut -d' ' -f1)
+          { printf 'release %s %s %s %s %s %s %s\n' "$RELEASE_SHA" "$EXPECTED_PREVIOUS" "$EXPECTED_COMPOSE" "$image_id" "$image_size" "$bytes" "$checksum"; cat "$archive"; } |
+            ssh -T -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" -o GlobalKnownHostsFile=/dev/null \
+              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+              "$VPS_USER@$VPS_HOST"
+          printf 'Verified deployment: \`%s\`\n' "$RELEASE_SHA" >> "$GITHUB_STEP_SUMMARY"

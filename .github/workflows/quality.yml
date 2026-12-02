@@ -53,3 +53,9 @@ jobs:
 
       - name: Database migration deployment guard tests
         run: pnpm test:deploy-guard
+
+      - name: VPS delivery protocol checks
+        run: |
+          bash -n deploy/vps/release-receiver.sh
+          bash -n scripts/tests/vps-release.test.sh
+          bash scripts/tests/vps-release.test.sh
