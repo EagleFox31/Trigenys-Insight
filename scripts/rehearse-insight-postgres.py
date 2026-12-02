@@ -27,6 +27,8 @@ def source_environment(url):
         return dict(PGHOST=u.hostname, PGPORT=str(u.port or 5432),
                     PGDATABASE='trigenys_insight', PGUSER=urllib.parse.unquote(u.username),
                     PGPASSWORD=urllib.parse.unquote(u.password), PGSSLMODE='verify-full',
+                    # The official client image has system CAs, not ~/.postgresql/root.crt.
+                    PGSSLROOTCERT='system',
                     PGCONNECT_TIMEOUT='20', PGCHANNELBINDING='require')
     except (ValueError, TypeError):
         raise RuntimeError('Expected the reviewed direct Insight Neon connection; refusing another source') from None
@@ -80,6 +82,8 @@ def main():
         docker(['pull', IMAGE], timeout=300)
         image = json.loads(docker(['image', 'inspect', IMAGE]))[0]
         image_id = image['Id']
+        # Pulling the image can take time; do not rely on the earlier capacity snapshot.
+        capacity(available_memory(), shutil.disk_usage('/opt/trigenys-insight').free)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         directory = ROOT / stamp
         ROOT.mkdir(mode=0o700, exist_ok=True)

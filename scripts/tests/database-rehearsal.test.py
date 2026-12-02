@@ -14,6 +14,7 @@ class RehearsalGuards(unittest.TestCase):
         env = module.source_environment(url)
         self.assertEqual(env['PGPASSWORD'], 'private@value')
         self.assertEqual(env['PGSSLMODE'], 'verify-full')
+        self.assertEqual(env['PGSSLROOTCERT'], 'system')
         for invalid in [None, url.replace('trigenys_insight', 'other_product'),
                         url.replace('ep-patient-tooth-b1e8sauc.', 'ep-patient-tooth-b1e8sauc-pooler.'),
                         url.replace('postgresql:', 'https:')]:
