@@ -37,7 +37,25 @@ def private_path(path, *, directory=False):
 
 def digest(path):
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        return stream_digest(stream)
+
+
+def stream_digest(stream):
+    # Ubuntu 22.04 ships Python 3.10, before hashlib.file_digest was added.
+    checksum = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def capacity(directory):
+    if shutil.disk_usage(directory).free < 1024 ** 3:
+        raise RuntimeError('Off-site verification needs 1 GiB free disk')
+    memory = next(int(line.split()[1]) // 1024 for line in
+                  pathlib.Path('/proc/meminfo').read_text().splitlines()
+                  if line.startswith('MemAvailable:'))
+    if memory < 800:
+        raise RuntimeError('Off-site verification needs 800 MiB available RAM')
 
 
 def validate_archive(run):
@@ -196,7 +214,7 @@ def offsite_copy(run, directory, hashes):
         with tempfile.TemporaryFile(dir=directory) as recovered:
             run(['dump', snapshot, '/data/' + name], stdout=recovered)
             recovered.seek(0)
-            if hashlib.file_digest(recovered, 'sha256').hexdigest() != hashes[name]:
+            if stream_digest(recovered) != hashes[name]:
                 raise RuntimeError('Off-site round-trip differs; no recovery proof recorded')
     proof = dict(verifiedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                  repository=REPOSITORY, snapshot=snapshot, hashes=hashes,
@@ -225,13 +243,7 @@ def main():
     print(json.dumps(plan), flush=True)
     if not args.backup:
         return
-    if shutil.disk_usage(directory).free < 1024 ** 3:
-        raise RuntimeError('Off-site verification needs 1 GiB free disk')
-    memory = next(int(line.split()[1]) // 1024 for line in
-                  pathlib.Path('/proc/meminfo').read_text().splitlines()
-                  if line.startswith('MemAvailable:'))
-    if memory < 800:
-        raise RuntimeError('Off-site verification needs 800 MiB available RAM')
+    capacity(directory)
     STATE.mkdir(mode=0o700, exist_ok=True)
     private_path(STATE, directory=True)
     with (STATE / '.lock').open('a') as lock:
@@ -240,6 +252,7 @@ def main():
         config = (configure() if args.setup and not (STATE / 'config.json').exists()
                   else load_config())
         image = pinned_image(config, args.setup)
+        capacity(directory)  # Recheck after interactive setup and image download.
         run = client(config, image, directory)
         ensure_repository(run, args.setup)
         # Validate again after interactive setup/download; never upload a replaced archive.
