@@ -115,6 +115,27 @@ describe('publishing API and SDK contract', () => {
     )
     expect(response.status).toBe(401)
   })
+  it('allows Studio inventory only and blocks mutations before Payload access', async () => {
+    const inventoryToken = 'test-inventory-credential'
+    vi.stubEnv('INSIGHT_STUDIO_INVENTORY_TOKEN_SHA256', createHash('sha256').update(inventoryToken).digest('hex'))
+    const { db, fetcher } = setup()
+    const request = (body: unknown) => fetcher('https://insight.example/api/editorial-os', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${inventoryToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    expect(authorizedEditorialRequest(`Bearer ${inventoryToken}`)).toBe(false)
+    const result = await request({ operation: 'list-posts', locale: 'fr' })
+    expect(result.status).toBe(200)
+    const calls = db.payload.find.mock.calls.length
+    expect((await request({ operation: 'publish', ...article })).status).toBe(403)
+    expect((await request({ operation: 'create-draft', ...article })).status).toBe(403)
+    expect(db.payload.create).not.toHaveBeenCalled()
+    expect(db.payload.update).not.toHaveBeenCalled()
+    expect(db.payload.find.mock.calls.length).toBe(calls)
+    vi.stubEnv('INSIGHT_STUDIO_INVENTORY_TOKEN_SHA256', '')
+    expect((await request({ operation: 'list-posts', locale: 'fr' })).status).toBe(401)
+  })
   it('creates, revises, translates and publishes using the same document ID', async () => {
     const { db, client } = setup()
     const first = await client.createDraft({ ...article, heroImage: 3, featured: true })
