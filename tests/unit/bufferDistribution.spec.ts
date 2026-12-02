@@ -299,6 +299,20 @@ describe('social draft source and selection', () => {
     expect(request.sourceURL).toContain('/en/posts/public?utm_source=linkedin')
     expect(request.sourceURL).toContain('utm_campaign=insight-post-1')
   })
+  it('accepts an explicitly selected Threads account and uses tracked source', async () => {
+    const threads = { ...channel, id: 'threads-1', service: 'threads' }
+    const request = await socialRequest({} as PayloadRequest, post, 'fr', threads, 'Une publication courte')
+    expect(request.channelId).toBe(threads.id)
+    expect(request.text).toBe('Une publication courte')
+    expect(request.sourceURL).toContain('utm_source=threads')
+    expect(bootstrapChannel([threads])).toBeNull()
+  })
+  it('checks Threads UTF-8 bytes and links without truncation', async () => {
+    const threads = { ...channel, service: 'threads' }
+    await expect(socialRequest({} as PayloadRequest, post, 'fr', threads, 'é'.repeat(250))).resolves.toMatchObject({ text: 'é'.repeat(250) })
+    await expect(socialRequest({} as PayloadRequest, post, 'fr', threads, 'é'.repeat(251))).rejects.toMatchObject({ code: 'social_threads_text_too_long' })
+    await expect(socialRequest({} as PayloadRequest, post, 'fr', threads, 'https://example.com '.repeat(6))).rejects.toMatchObject({ code: 'social_threads_too_many_links' })
+  })
   it('rejects private or untrusted cover URLs', async () => {
     const req = {
       payload: { findByID: vi.fn(async () => ({ url: 'http://127.0.0.1/private' })) },

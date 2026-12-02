@@ -70,7 +70,7 @@ and preservation details. The matching MCP tools are `insight_list_posts`,
 
 ### Buffer social distribution
 
-The server can use `BUFFER_API_KEY` to prepare public articles as LinkedIn/Facebook
+The server can use `BUFFER_API_KEY` to prepare public articles as LinkedIn/Facebook/Threads
 Buffer drafts. `bufferStatus()` lists actual connected channels;
 `bufferCreateDraft({ postId, locale, channelId, idempotencyKey, text?, socialMediaId? })` enqueues a
 safe draft request. Verify the remote receipt with `bufferListPosts({ postId })`
@@ -98,3 +98,5 @@ A fresh remote read rejects stale reviews. Preserve valid remote copy when only
 the banner needs changing. Social uploads preserve the original 1080×1350 file,
 and asset validation rejects a thumbnail whose byte size differs from the CMS
 original.
+
+Threads requires an explicit connected channel ID, a single post of at most 500 UTF-8 bytes and five links. Longer editorial text must be adapted before submission; it is not silently shortened or split. Existing named-channel/automatic bootstrap routing remains unchanged. All existing media review, remote receipt and publication approval requirements still apply. Provider reference: https://support.buffer.com/en-us/articles/using-threads-with-buffer-HN9ZUFnVZv . No production post is created by this change.

@@ -60,7 +60,8 @@ export async function socialRequest(
   bootstrap = false,
   socialMediaId?: number,
 ): Promise<SocialRequest> {
-  if (!['linkedin', 'facebook'].includes(channel.service.toLowerCase()))
+  const service = channel.service.toLowerCase()
+  if (!['linkedin', 'facebook', 'threads'].includes(service))
     throw new EditorialError(422, 'social_channel_not_supported_yet')
   const sourceURL = new URL(`/${locale}/posts/${post.slug}`, 'https://insight.trigenys.com')
   sourceURL.searchParams.set('utm_source', channel.service.toLowerCase())
@@ -73,6 +74,14 @@ export async function socialRequest(
   const text =
     suppliedText ??
     `${bootstrap ? '[Test d’intégration — brouillon à relire]\n\n' : ''}${defaultText}`
+  if (service === 'threads') {
+    // Buffer measures Threads text in UTF-8 bytes, including accented letters.
+    // Never truncate reviewed editorial copy or silently split into a thread.
+    if (Buffer.byteLength(text, 'utf8') > 500)
+      throw new EditorialError(422, 'social_threads_text_too_long')
+    if ((text.match(/https?:\/\/[^\s]+/gi) ?? []).length > 5)
+      throw new EditorialError(422, 'social_threads_too_many_links')
+  }
   if (text.length > 3000) throw new EditorialError(422, 'social_text_too_long')
   const socialAsset = socialMediaId
     ? await selectSocialAsset(req, socialMediaId, post.id, locale, channel.id)
