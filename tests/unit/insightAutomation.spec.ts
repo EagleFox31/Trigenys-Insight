@@ -131,6 +131,8 @@ describe('publishing API and SDK contract', () => {
     expect((await request({ operation: 'publish', ...article })).status).toBe(403)
     expect((await request({ operation: 'draft', ...article })).status).toBe(403)
     expect((await request({ operation: 'list-authors' })).status).toBe(403)
+    expect((await request({ operation: 'buffer-list-posts', refresh: true })).status).toBe(403)
+    expect((await request({ operation: 'buffer-status' })).status).toBe(403)
     expect(db.payload.create).not.toHaveBeenCalled()
     expect(db.payload.update).not.toHaveBeenCalled()
     expect(db.payload.find.mock.calls.length).toBe(calls)
