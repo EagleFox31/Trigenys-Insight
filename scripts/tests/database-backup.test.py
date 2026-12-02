@@ -46,6 +46,15 @@ class BackupGuards(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'no successful isolated restore'):
             module.validate_archive(self.run)
 
+    def test_resource_shortage_refused_before_client_runs(self):
+        with patch.object(module.shutil, 'disk_usage', return_value=Mock(free=2 * 1024 ** 3)), \
+                patch.object(module.pathlib.Path, 'read_text', return_value='MemAvailable: 700000 kB\n'), \
+                self.assertRaisesRegex(RuntimeError, '800 MiB'):
+            module.capacity(self.directory)
+        with patch.object(module.shutil, 'disk_usage', return_value=Mock(free=512 * 1024 ** 2)), \
+                self.assertRaisesRegex(RuntimeError, '1 GiB'):
+            module.capacity(self.directory)
+
     def test_paths_symlinks_and_public_permissions_rejected(self):
         for value in ['../../private', '/opt/private', '', self.run + '/..']:
             with self.assertRaisesRegex(RuntimeError, 'run ID'):
