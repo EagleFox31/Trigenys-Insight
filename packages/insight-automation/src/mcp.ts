@@ -42,6 +42,9 @@ export class InsightAuthorizationError extends Error {
   }
 }
 
+export const HERO_IMAGE_RULE =
+  'heroImage must be a text-free illustration or photo: no title, headline, figures, dates, logo, watermark or caption baked into the image, because the site overlays the article title and excerpt on it. Text banners and infographics belong in socialMediaId (social) or in body [[IMAGE:name]] markers, never in heroImage.'
+
 export function createInsightMCPServer(backend: EditorialBackend): McpServer {
   const server = new McpServer(
     { name: 'trigenys-insight', version: '0.1.0' },
@@ -306,7 +309,7 @@ export function createInsightMCPServer(backend: EditorialBackend): McpServer {
     {
       _meta: oauth(['editorial:write']),
       description:
-        'Upload a PNG, JPEG or WebP image (max 3 MiB) from base64 with meaningful alt text. Reuse the returned media ID in heroImage or image markers.',
+        `Upload a PNG, JPEG or WebP image (max 3 MiB) from base64 with meaningful alt text. Reuse the returned media ID in heroImage or image markers. ${HERO_IMAGE_RULE}`,
       inputSchema: uploadSchema.shape,
       annotations: { ...write, destructiveHint: false },
     },
@@ -328,7 +331,7 @@ export function createInsightMCPServer(backend: EditorialBackend): McpServer {
     {
       _meta: oauth(['editorial:write']),
       description:
-        'Create or revise a draft. Body supports ## headings, HTTPS Markdown links, bold and italics. Put [[CHART:name]] and [[IMAGE:name]] markers in separate paragraphs and provide their definitions. relatedPosts selects an ordered list of existing linked article IDs (max 12); [] clears the list, omission preserves it. Use the same idempotencyKey across revisions and translations. Prefer this tool unless publication was explicitly requested.',
+        `Create or revise a draft. Body supports ## headings, HTTPS Markdown links, bold and italics. Put [[CHART:name]] and [[IMAGE:name]] markers in separate paragraphs and provide their definitions. relatedPosts selects an ordered list of existing linked article IDs (max 12); [] clears the list, omission preserves it. Use the same idempotencyKey across revisions and translations. Prefer this tool unless publication was explicitly requested. ${HERO_IMAGE_RULE}`,
       inputSchema: articleSchema.shape,
       annotations: write,
     },
@@ -339,7 +342,7 @@ export function createInsightMCPServer(backend: EditorialBackend): McpServer {
     {
       _meta: oauth(['editorial:write', 'editorial:publish']),
       description:
-        'Publish an article immediately, making it public. Call only when the user explicitly asks to publish. Send the complete article and the same idempotencyKey used for its draft. relatedPosts selects existing linked article IDs in display order (max 12); omission preserves the selection, [] clears it. Publishing status is shared across FR/EN; create both translations as drafts before publishing.',
+        `Publish an article immediately, making it public. Call only when the user explicitly asks to publish. Send the complete article and the same idempotencyKey used for its draft. relatedPosts selects existing linked article IDs in display order (max 12); omission preserves the selection, [] clears it. Publishing status is shared across FR/EN; create both translations as drafts before publishing. ${HERO_IMAGE_RULE}`,
       inputSchema: articleSchema.shape,
       annotations: write,
     },
@@ -394,7 +397,7 @@ export function createInsightMCPServer(backend: EditorialBackend): McpServer {
     {
       _meta: oauth(['editorial:write', 'editorial:publish']),
       description:
-        'Replace the complete body of any existing article by postId, preserving its slug, publication status, pending schedule and omitted fields. Read get_post first and send its expectedUpdatedAt; a stale edit is rejected. Published content changes become public immediately. Body uses Markdown plus separate CHART/IMAGE markers with definitions. To keep an existing embedded block, put [[BLOCK:name]] in a separate paragraph and pass retainedBlocks with its fields.id from get_post. Removing or rebuilding any old embedded block requires allowBlockRemoval:true; set that only when the user requested the block change. Optional fields can update title, excerpt, SEO, heroImage (null clears it), sources, relatedPosts, authors/categories, FAQ and keyTakeaways. Raw rich-text JSON is not accepted. Only the requested locale is rewritten; shared fields such as heroImage and categories affect both languages.',
+        `Replace the complete body of any existing article by postId, preserving its slug, publication status, pending schedule and omitted fields. Read get_post first and send its expectedUpdatedAt; a stale edit is rejected. Published content changes become public immediately. Body uses Markdown plus separate CHART/IMAGE markers with definitions. To keep an existing embedded block, put [[BLOCK:name]] in a separate paragraph and pass retainedBlocks with its fields.id from get_post. Removing or rebuilding any old embedded block requires allowBlockRemoval:true; set that only when the user requested the block change. Optional fields can update title, excerpt, SEO, heroImage (null clears it), sources, relatedPosts, authors/categories, FAQ and keyTakeaways. Raw rich-text JSON is not accepted. Only the requested locale is rewritten; shared fields such as heroImage and categories affect both languages. ${HERO_IMAGE_RULE}`,
       inputSchema: updateContentSchema.shape,
       annotations: write,
     },

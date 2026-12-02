@@ -178,3 +178,17 @@ builder created with `memory`, `memory-swap` and `cpu-quota` driver options
 (`--max-old-space-size=2560`). `tests/unit/vpsDeploy.spec.ts` asserts the configured caps.
 Lesson: check that a resource limit is enforced by the component that does the
 work, not only accepted by the command line.
+
+## 2026-11-28 — Hero images carrying baked-in text
+
+Content defect found after the desktop carousel started overlaying the title and
+excerpt on hero images. From post #84 onward, the automated publisher uploaded
+Trigenys text banners (title, figures, logo) as `heroImage`, so the homepage and
+article cards showed the title twice and text collided with the overlay. Root
+cause: the MCP contract never said what a hero image may contain, and the
+publisher's prompt lives outside any repository. The rule is now in the MCP tool
+descriptions (`HERO_IMAGE_RULE`) and a unit test asserts it is present on every
+tool that uploads media or sets `heroImage`. Text banners belong in
+`socialMediaId`. Lesson: when a client outside the repository produces content,
+state the content contract in the tool descriptions it reads, and test that the
+contract stays there.
