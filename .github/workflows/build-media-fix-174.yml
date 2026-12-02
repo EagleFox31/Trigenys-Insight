@@ -1,4 +1,4 @@
-name: Build media fix 174 once
+name: Prepare approved media fix 174 for VPS
 
 'on':
   push:
@@ -8,52 +8,39 @@ name: Build media fix 174 once
 permissions:
   contents: read
 
-concurrency:
-  group: build-insight-media-fix-174
-  cancel-in-progress: false
-
 jobs:
-  build:
+  package-approved-image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
     env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: EagleFox31/Trigenys-Insight
       INSIGHT_BUILD_SHA: d43c589b8630c3f62b40b23f051be102f551edc7
-      INSIGHT_IMAGE_REF: trigenys-insight:d43c589b8630
     steps:
-      - name: Check out the approved production fix
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: d43c589b8630c3f62b40b23f051be102f551edc7
-          persist-credentials: false
-      - name: Verify source and build on this temporary runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$INSIGHT_BUILD_SHA"
-          docker buildx create --name insight-media-fix-174 --driver docker-container \
-            --driver-opt memory=5g --driver-opt memory-swap=5g \
-            --driver-opt cpu-quota=300000 --driver-opt cpu-period=100000 --use
-          docker buildx build --builder insight-media-fix-174 --platform linux/amd64 \
-            --target runner --build-arg NEXT_PUBLIC_SERVER_URL=https://insight.trigenys.com \
-            --label "org.opencontainers.image.revision=$INSIGHT_BUILD_SHA" \
-            --load --tag "$INSIGHT_IMAGE_REF" .
-      - name: Package the exact image with integrity checks
+      - name: Retrieve the successful fixed-source build
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p /tmp/insight-release
-          docker image inspect "$INSIGHT_IMAGE_REF" > /tmp/insight-release/image-inspect.json
-          docker save "$INSIGHT_IMAGE_REF" | gzip -1 > /tmp/insight-release/insight-image.tar.gz
-          test "$(stat --format=%s /tmp/insight-release/insight-image.tar.gz)" -lt 419430400
+          gh run download 46837803992 --repo "$GH_REPO" \
+            --name insight-media-fix-174-d43c589b8630 --dir /tmp/insight-release
           cd /tmp/insight-release
-          sha256sum insight-image.tar.gz > SHA256SUMS
-          printf "%s\n" "$INSIGHT_BUILD_SHA" > SOURCE_COMMIT
-          printf "Built approved source %s on a temporary runner. No production deployment or database migration was performed.\n" "$INSIGHT_BUILD_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the image briefly for the authorized VPS installation
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: insight-media-fix-174-d43c589b8630
-          path: /tmp/insight-release/
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
+          test "$(cat SOURCE_COMMIT)" = "$INSIGHT_BUILD_SHA"
+          sha256sum -c SHA256SUMS
+          jq -e --arg sha "$INSIGHT_BUILD_SHA" '.[0].Config.Labels["org.opencontainers.image.revision"] == $sha' image-inspect.json
+          if jq -r '.[0].Config.Env[]' image-inspect.json | cut -d= -f1 | grep -E '(DATABASE|SECRET|TOKEN|PASSWORD|API_KEY)'; then
+            exit 1
+          fi
+      - name: Make this approved deployment image available without a local build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/insight-release
+          gh release create media-fix-174-d43c589b8630 \
+            --repo "$GH_REPO" --target "$INSIGHT_BUILD_SHA" --prerelease --latest=false \
+            --title 'Image de déploiement du correctif média #174' \
+            --notes 'Artefact technique construit sur un runner temporaire à partir du commit approuvé d43c589b8630c3f62b40b23f051be102f551edc7. Il permet une installation sur le VPS sans construire sur le poste utilisateur. Cette release ne constitue pas une confirmation de déploiement en production.' \
+            insight-image.tar.gz SHA256SUMS SOURCE_COMMIT image-inspect.json
