@@ -18,7 +18,7 @@ class RehearsalGuards(unittest.TestCase):
         env = module.source_environment(url)
         self.assertEqual(env['PGPASSWORD'], 'private@value')
         self.assertEqual(env['PGSSLMODE'], 'verify-full')
-        self.assertEqual(env['PGSSLROOTCERT'], 'system')
+        self.assertEqual(env['PGSSLROOTCERT'], module.CLIENT_CA_BUNDLE)
         for invalid in [None, url.replace('trigenys_insight', 'other_product'),
                         url.replace('ep-patient-tooth-b1e8sauc.', 'ep-patient-tooth-b1e8sauc-pooler.'),
                         url.replace('postgresql:', 'https:')]:
@@ -55,6 +55,8 @@ class RehearsalGuards(unittest.TestCase):
         responses = [b'pg_dump (PostgreSQL) 17.12 (Debian)\n',
                      b'{"serverVersionNum":170012,"readOnly":"on"}', b'']
         with patch.object(module, 'docker', side_effect=responses) as mocked, \
+                patch.object(module, 'client_trust_mount', return_value=[
+                    '--mount', 'type=bind,src=/trusted/roots.crt,dst=/run/insight-trust/ca-bundle.crt,readonly']), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             module.diagnose('sha256:reviewed_image', {'PGPASSWORD': 'private_password'})
         calls = mocked.call_args_list
@@ -72,6 +74,14 @@ class RehearsalGuards(unittest.TestCase):
         self.assertEqual(calls[1].kwargs['env']['PGOPTIONS'],
                          '-c default_transaction_read_only=on')
         self.assertNotIn('private_password', output.getvalue())
+        for call in calls[1:]:
+            self.assertIn('type=bind,src=/trusted/roots.crt,dst=/run/insight-trust/ca-bundle.crt,readonly',
+                          call.args[0])
+
+    def test_missing_ca_bundle_fails_closed(self):
+        with patch.object(module, 'HOST_CA_BUNDLE', pathlib.Path('/missing-insight-fixture-ca.crt')), \
+                self.assertRaisesRegex(RuntimeError, 'TLS verification was not reduced'):
+            module.client_trust_mount()
 
     def test_docker_error_prints_category_only(self):
         failed = module.subprocess.CompletedProcess([], 1, stdout=b'',

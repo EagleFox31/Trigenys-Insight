@@ -84,6 +84,15 @@ la création de la cible de restauration. La cause précise n'était pas exposé
 par l'ancien message générique. L'application n'a pas basculé ; un dump
 partiel éventuel ne constitue pas une sauvegarde validée.
 
+Le diagnostic réel suivant a isolé `tls_certificate_verification`, avant
+restauration. Le Dockerfile officiel installe des certificats pour certaines
+étapes de construction puis purge les dépendances temporaires : leur présence
+à cette étape ne prouve pas celle du bundle dans l'image finale. Les clients
+montent désormais en lecture seule le bundle public de confiance Ubuntu
+`/etc/ssl/certs/ca-certificates.crt`, après validation de son contenu sur l'hôte.
+`verify-full` et le channel binding obligatoire sont conservés. Aucune CA
+récupérée sur le serveur distant n'est ajoutée comme nouvelle autorité.
+
 Le mode `--diagnose` utilise uniquement l'image PostgreSQL déjà présente.
 Il vérifie la connexion en lecture seule puis un export de schéma jeté,
 sans téléchargement, fichier de dump ni base supplémentaire. Il rapporte
@@ -134,6 +143,9 @@ La CI `Database copy verification` n'utilise que des données factices et un
 PostgreSQL 17 jetable. Elle teste un vrai dump/restauration et exige le rejet
 d'un contenu changé à nombre de lignes égal, d'une séquence retardée et d'une
 clé étrangère absente. Ce test ne remplace pas une restauration du stock réel.
+Un test TLS supplémentaire crée uniquement une PKI et un serveur PostgreSQL
+jetables dans le runner : CA approuvée acceptée, CA inconnue et mauvais nom
+d'hôte refusés. Il utilise les mêmes clients avec leur montage de confiance.
 
 ## Bascule contrôlée et retour arrière
 

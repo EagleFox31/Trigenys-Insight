@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import shutil
+import ssl
 import subprocess
 import time
 import urllib.parse
@@ -16,6 +17,22 @@ import urllib.parse
 IMAGE = 'postgres:17-bookworm'
 APP = 'insight'
 ROOT = pathlib.Path('/opt/trigenys-insight/database-rehearsals')
+HOST_CA_BUNDLE = pathlib.Path('/etc/ssl/certs/ca-certificates.crt')
+CLIENT_CA_BUNDLE = '/run/insight-trust/ca-bundle.crt'
+
+
+def client_trust_mount():
+    """Use the host's installed public trust roots without changing the image."""
+    try:
+        bundle = HOST_CA_BUNDLE.resolve(strict=True)
+        if not bundle.is_file() or not bundle.stat().st_size:
+            raise ValueError()
+        context = ssl.create_default_context(cafile=str(bundle))
+        if context.cert_store_stats()['x509_ca'] < 1:
+            raise ValueError()
+    except (OSError, ValueError, ssl.SSLError):
+        raise RuntimeError('Host CA bundle missing or invalid; TLS verification was not reduced') from None
+    return ['--mount', f'type=bind,src={bundle},dst={CLIENT_CA_BUNDLE},readonly']
 
 
 def source_environment(url):
@@ -28,8 +45,8 @@ def source_environment(url):
         return dict(PGHOST=u.hostname, PGPORT=str(u.port or 5432),
                     PGDATABASE='trigenys_insight', PGUSER=urllib.parse.unquote(u.username),
                     PGPASSWORD=urllib.parse.unquote(u.password), PGSSLMODE='verify-full',
-                    # The official client image has system CAs, not ~/.postgresql/root.crt.
-                    PGSSLROOTCERT='system',
+                    # Minimal PostgreSQL images may purge their system CA package.
+                    PGSSLROOTCERT=CLIENT_CA_BUNDLE,
                     PGCONNECT_TIMEOUT='20', PGCHANNELBINDING='require')
     except (ValueError, TypeError):
         raise RuntimeError('Expected the reviewed direct Insight Neon connection; refusing another source') from None
@@ -85,11 +102,12 @@ def diagnose(image_id, source):
     match = re.search(rb'PostgreSQL\) (\d+(?:\.\d+){1,2})', version)
     if not match:
         raise RuntimeError('Could not read the PostgreSQL client version safely')
+    trust_mount = client_trust_mount()
     source = dict(source, PGOPTIONS='-c default_transaction_read_only=on')
     environment = dict(os.environ, **source)
     pg_env = [arg for name in source for arg in ('-e', name)]
     connection = json.loads(docker([
-        'run', *limits, *pg_env, image_id, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c',
+        'run', *limits, *trust_mount, *pg_env, image_id, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c',
         "SELECT json_build_object('serverVersionNum', current_setting('server_version_num')::int,"
         " 'readOnly', current_setting('default_transaction_read_only'));"], env=environment))
     # Only the integer version and fixed read-only flag may leave this process.
@@ -99,7 +117,7 @@ def diagnose(image_id, source):
     if not report['readOnly']:
         raise RuntimeError('Diagnostic connection was not read-only')
     print(json.dumps(report), flush=True)
-    docker(['run', *limits, *pg_env, image_id, 'pg_dump', '-Fc', '--schema-only',
+    docker(['run', *limits, *trust_mount, *pg_env, image_id, 'pg_dump', '-Fc', '--schema-only',
             '--no-owner', '--no-acl'], env=environment, stdout=subprocess.DEVNULL)
     print(json.dumps(dict(schemaDumpSucceeded=True, applicationChanged=False,
                           productionCutover=False)), flush=True)
@@ -154,12 +172,13 @@ def main():
         ROOT.chmod(0o700)
         directory.mkdir(mode=0o700)  # An existing run is never overwritten.
         backup = directory / 'insight.dump'
+        trust_mount = client_trust_mount()
         environment = dict(os.environ, **source)
         pg_env = [arg for name in source for arg in ('-e', name)]
         print('Creating private consistent dump; application stays online.', flush=True)
         with backup.open('xb') as file:
             docker(['run', '--rm', '--memory=256m', '--memory-swap=256m', '--cpus=1',
-                    *pg_env, image_id, 'pg_dump', '-Fc', '--no-owner', '--no-acl'],
+                    *trust_mount, *pg_env, image_id, 'pg_dump', '-Fc', '--no-owner', '--no-acl'],
                    env=environment, stdout=file, timeout=300)
         checksum = hashlib.sha256(backup.read_bytes()).hexdigest()
         (directory / 'SHA256SUMS').write_text(checksum + '  insight.dump\n')

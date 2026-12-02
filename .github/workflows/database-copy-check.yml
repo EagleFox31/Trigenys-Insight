@@ -7,6 +7,7 @@ on:
       - scripts/rehearse-insight-postgres.py
       - scripts/tests/database-rehearsal.test.py
       - tests/database-copy-real.mjs
+      - tests/postgres-tls-real.py
       - .github/workflows/database-copy-check.yml
 permissions:
   contents: read
@@ -44,3 +45,7 @@ jobs:
         run: node tests/database-copy-real.mjs
       - name: Check VPS rehearsal safety guards
         run: python3 scripts/tests/database-rehearsal.test.py
+      - name: Verify real PostgreSQL TLS trust and hostname rejection
+        env:
+          POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 tests/postgres-tls-real.py
