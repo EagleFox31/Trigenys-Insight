@@ -1,17 +1,17 @@
 import type { Endpoint } from 'payload'
 import { operationSchema } from '../../packages/insight-automation/src/schema'
 import { readEditorialJSON } from '@/automation/requestBody'
-import { authorizedEditorialRequest, authorizedEditorialSession } from '@/automation/auth'
+import { authorizedEditorialRequest, authorizedEditorialSession, authorizedStudioInventoryRequest } from '@/automation/auth'
 import { EditorialError, executeEditorialOperation } from '@/automation/service'
 
 export const editorialOSEndpoint: Endpoint = {
   path: '/editorial-os',
   method: 'post',
   handler: async (req) => {
-    if (
-      !authorizedEditorialRequest(req.headers.get('authorization')) &&
-      !authorizedEditorialSession(req)
-    ) {
+    const authorization = req.headers.get('authorization')
+    const inventoryOnly = authorizedStudioInventoryRequest(authorization)
+    // A matching restricted credential never gains broader session privileges.
+    if (!inventoryOnly && !authorizedEditorialRequest(authorization) && !authorizedEditorialSession(req)) {
       return Response.json({ error: 'unauthorized' }, { status: 401 })
     }
     let json: unknown
@@ -31,6 +31,10 @@ export const editorialOSEndpoint: Endpoint = {
         },
         { status: 400 },
       )
+    }
+    const storedSocialInventory = parsed.data.operation === 'buffer-list-posts' && parsed.data.refresh !== true
+    if (inventoryOnly && parsed.data.operation !== 'list-posts' && !storedSocialInventory) {
+      return Response.json({ error: 'insufficient_scope' }, { status: 403 })
     }
     try {
       return Response.json(await executeEditorialOperation(req, parsed.data))

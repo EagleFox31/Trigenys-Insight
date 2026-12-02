@@ -18,6 +18,13 @@ the credential, generate a long random secret and put only its SHA-256 hex diges
 in the server variable `INSIGHT_PUBLISHING_TOKEN_SHA256`. Setting it replaces the
 legacy credential, so update existing Editorial OS clients at the same time.
 
+Studio inventory uses a separate optional `INSIGHT_STUDIO_INVENTORY_TOKEN_SHA256`
+server variable (SHA-256 of an independent random token). Its Bearer credential
+only authorizes `list-posts` on the REST endpoint. It cannot publish, edit,
+schedule or access MCP. Unset the hash to revoke access; keep the original token
+only in the Studio Worker secret manager. Do not reuse or rotate the existing
+publishing token for this integration.
+
 The existing authenticated Payload editorial session can also be used by the same-origin
 browser workspace at `/editorial/automation`. Session calls require an authenticated
 editor and an Origin matching `NEXT_PUBLIC_SERVER_URL`; missing or foreign origins
