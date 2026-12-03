@@ -4,6 +4,7 @@ import { anyone } from '../access/anyone'
 import { authenticated } from '../access/authenticated'
 import { slugField } from 'payload'
 import { guardCategoryRetirementMetadata } from './categoryRetirementGuard'
+import { expireHomeAfterChange } from '../utilities/publicHomeCache'
 
 export const Categories: CollectionConfig = {
   slug: 'categories',
@@ -17,7 +18,10 @@ export const Categories: CollectionConfig = {
   admin: {
     useAsTitle: 'title',
   },
-  hooks: { beforeChange: [guardCategoryRetirementMetadata] },
+  hooks: {
+    beforeChange: [guardCategoryRetirementMetadata],
+    afterChange: [expireHomeAfterChange],
+  },
   fields: [
     {
       name: 'title',

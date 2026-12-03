@@ -13,6 +13,7 @@ import {
   parseEnv,
   planVpsEnv,
   ramGuard,
+  resolveDatabaseConnections,
   serializeEnv,
   storageEnv,
 } from '../../scripts/lib/vpsDeploy.mjs'
@@ -47,6 +48,44 @@ const urls = {
   directDatabaseURL: 'postgresql://u:p@ep-x.neon.tech/d',
 }
 const noSources = { backup, env: {}, current: new Map<string, string>() }
+
+describe('database provider preservation', () => {
+  it('keeps an existing private PostgreSQL target without calling Neon', () => {
+    const initialize = vi.fn(() => urls)
+    const local = 'postgresql://insight:private@insight-postgres/trigenys_insight'
+    expect(resolveDatabaseConnections({
+      current: new Map([['DATABASE_URL', local], ['DATABASE_URL_UNPOOLED', local]]),
+      initialize,
+    })).toEqual({ databaseURL: local, directDatabaseURL: local })
+    expect(initialize).not.toHaveBeenCalled()
+  })
+  it('keeps rotated Neon credentials without looking up old credentials', () => {
+    const initialize = vi.fn(() => { throw new Error('not authenticated to Neon') })
+    expect(resolveDatabaseConnections({
+      current: new Map([['DATABASE_URL', urls.databaseURL], ['DATABASE_URL_UNPOOLED', urls.directDatabaseURL]]),
+      initialize,
+    })).toEqual(urls)
+    expect(initialize).not.toHaveBeenCalled()
+  })
+  it('only initializes a completely unconfigured deployment', () => {
+    const initialize = vi.fn(() => urls)
+    expect(resolveDatabaseConnections({ current: new Map(), initialize })).toEqual(urls)
+    expect(initialize).toHaveBeenCalledOnce()
+  })
+  it.each(['DATABASE_URL', 'DATABASE_URL_UNPOOLED'])('refuses the partial configuration %s', key => {
+    const initialize = vi.fn(() => urls)
+    expect(() => resolveDatabaseConnections({ current: new Map([[key, urls.databaseURL]]), initialize })).toThrow(/incomplete/)
+    expect(initialize).not.toHaveBeenCalled()
+  })
+  it('rejects invalid URLs without exposing their credentials', () => {
+    for (const value of ['https://u:secret@example.test/db', 'postgresql://u:secret@example.test/']) {
+      expect(() => resolveDatabaseConnections({
+        current: new Map([['DATABASE_URL', value], ['DATABASE_URL_UNPOOLED', value]]),
+        initialize: () => urls,
+      })).toThrow(/^Invalid database connection URL$/)
+    }
+  })
+})
 
 describe('RAM guard', () => {
   it('reads the available column of free -m', () => {

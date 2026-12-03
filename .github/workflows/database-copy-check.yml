@@ -1,0 +1,60 @@
+name: Database copy verification
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/verify-database-copy.mjs
+      - scripts/rehearse-insight-postgres.py
+      - scripts/tests/database-rehearsal.test.py
+      - scripts/backup-insight-rehearsal.py
+      - scripts/tests/database-backup.test.py
+      - tests/database-copy-real.mjs
+      - tests/postgres-tls-real.py
+      - tests/restic-backup-real.py
+      - .github/workflows/database-copy-check.yml
+permissions:
+  contents: read
+concurrency:
+  group: database-copy-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fixture-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Only the existing pinned PostgreSQL driver is needed for this test.
+      # No app build, production credentials or persistent backup artifacts.
+      - name: Install verification runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/db-copy-runtime" --ignore-scripts --no-audit --no-fund pg@8.20.0
+          ln -s "$RUNNER_TEMP/db-copy-runtime/node_modules" node_modules
+      - name: Restore disposable fixtures and test integrity gates
+        env:
+          POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
+        run: node tests/database-copy-real.mjs
+      - name: Check VPS rehearsal safety guards
+        run: |
+          python3 scripts/tests/database-rehearsal.test.py
+          python3 scripts/tests/database-backup.test.py
+      - name: Verify real PostgreSQL TLS trust and hostname rejection
+        env:
+          POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 tests/postgres-tls-real.py
+      - name: Verify encrypted backup and recovery on local disposable fixtures
+        # Match the VPS's root-owned 0600 files. A capability-free root client
+        # cannot read a different user's private files in the ordinary runner.
+        run: sudo python3 tests/restic-backup-real.py

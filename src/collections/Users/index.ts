@@ -1,6 +1,7 @@
 import type { CollectionConfig } from 'payload'
 
 import { authenticated } from '../../access/authenticated'
+import { expireHomeAfterChange, expireHomeAfterDelete } from '../../utilities/publicHomeCache'
 
 function validateProfileURL(value: unknown) {
   if (typeof value !== 'string' || !value) return true
@@ -25,6 +26,7 @@ export const Users: CollectionConfig = {
     useAsTitle: 'name',
   },
   auth: true,
+  hooks: { afterChange: [expireHomeAfterChange], afterDelete: [expireHomeAfterDelete] },
   fields: [
     {
       name: 'name',

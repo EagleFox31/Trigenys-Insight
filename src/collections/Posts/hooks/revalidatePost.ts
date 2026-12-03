@@ -10,6 +10,7 @@ import {
   submitIndexNowUrls,
 } from '@/seo/indexNow'
 import { LLMS_CACHE_TAG } from '@/seo/llms'
+import { expirePublicHomePosts } from '@/utilities/publicHomeCache'
 
 function revalidateEditorialSitemaps() {
   revalidateTag('posts-sitemap', 'max')
@@ -87,6 +88,7 @@ export const revalidatePost: CollectionAfterChangeHook<Post> = async ({
     const isPublished = doc._status === 'published'
 
     if (isPublished || wasPublished) {
+      expirePublicHomePosts()
       if (isPublished && doc.slug) {
         payload.logger.info(`Revalidating published post: ${doc.slug}`)
         revalidatePublicPostPaths(doc.slug)
@@ -145,6 +147,7 @@ export const revalidateDelete: CollectionAfterDeleteHook<Post> = async ({
   req: { payload, context },
 }) => {
   if (!context.disableRevalidate) {
+    expirePublicHomePosts()
     if (doc?.slug) revalidatePublicPostPaths(doc.slug)
     revalidateEditorialSitemaps()
   }

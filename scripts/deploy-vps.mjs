@@ -14,7 +14,8 @@
 //   6. `docker compose up -d`, then waits for the container healthcheck;
 //   7. --caddy: installs the site file, validates the Caddy config, reloads (restores on failure).
 //
-// DATABASE_URL (pooled) and DATABASE_URL_UNPOOLED come from neonctl; public values and the
+// Existing database URLs are preserved. Neon is consulted only to initialize a
+// VPS with neither database key. Public values and the
 // storage token from the Vercel env backup; PAYLOAD_SECRET and PREVIEW_SECRET are generated
 // once and then kept as they are on the VPS. No value is ever printed.
 import { spawn, spawnSync } from 'node:child_process'
@@ -27,6 +28,7 @@ import {
   parseEnv,
   planVpsEnv,
   ramGuard,
+  resolveDatabaseConnections,
   serializeEnv,
   workerSecretsToPush,
 } from './lib/vpsDeploy.mjs'
@@ -233,14 +235,22 @@ async function main() {
   log(guard.message)
   if (!guard.ok && opts.apply) process.exit(1)
 
-  const neonctl = globalCLI('neonctl')
-  const neonArgs = { run: neonctl, ...neon }
+  const current = parseEnv(state.envText)
+  const connections = resolveDatabaseConnections({
+    current,
+    initialize: () => {
+      const neonArgs = { run: globalCLI('neonctl'), ...neon }
+      return {
+        databaseURL: neonConnectionString({ ...neonArgs, pooled: true }),
+        directDatabaseURL: neonConnectionString(neonArgs),
+      }
+    },
+  })
   const plan = planVpsEnv({
-    current: parseEnv(state.envText),
+    current,
     backup: fs.readFileSync(expandHome(config.env.backupFile), 'utf8'),
     config,
-    databaseURL: neonConnectionString({ ...neonArgs, pooled: true }),
-    directDatabaseURL: neonConnectionString(neonArgs),
+    ...connections,
     env: process.env,
   })
   for (const { key, action } of plan.changes) log(`  .env ${action.padEnd(8)} ${key}`)
