@@ -225,18 +225,57 @@ def offsite_copy(run, directory, hashes):
     return proof
 
 
+# Exact shared client from Trigenys/trigenys-storage@8e7c397878b1921283ddb19d00fbb3d6f41bed7b.
+STORAGE_CLIENT_SHA256 = '03e2b05db7b267a5b0e6954629bd8a4ad02daefeb811ae7d7f0b9b2d343b424d'
+
+
+def shared_storage_copy(client, config, directory, hashes):
+    private_path(config)
+    info = client.lstat()
+    if (not client.is_absolute() or client.resolve() != client or not stat.S_ISREG(info.st_mode)
+            or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022
+            or digest(client) != STORAGE_CLIENT_SHA256):
+        raise RuntimeError('Reviewed shared Storage client required')
+    cfg = json.loads(config.read_text())
+    if (cfg.get('tenant'), cfg.get('repository')) != ('insight', 'postgres17'):
+        raise RuntimeError('Wrong shared Storage repository')
+    output = command([sys.executable, str(client), '--config', str(config), '--backup',
+                      *(str(directory / name) for name in FILES),
+                      '--tag', 'insight-migration-baseline', '--full-check'], timeout=1200).stdout.decode().splitlines()
+    if len(output) != 2 or output[1] != 'TRIGENYS_OFFSITE_BACKUP_VERIFIED':
+        raise RuntimeError('Shared client did not verify the backup')
+    result = json.loads(output[0])
+    if (result.get('byteRoundTrip') is not True or result.get('fullRepositoryCheck') is not True
+            or result.get('sha256') != {str(directory / name): hashes[name] for name in FILES}
+            or not re.fullmatch(r'[0-9a-f]{8,64}', result.get('snapshot', ''))):
+        raise RuntimeError('Shared Storage proof mismatch; no success recorded')
+    proof = dict(verifiedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                 repository='storage:insight/postgres17', snapshot=result['snapshot'], hashes=hashes,
+                 readDataCheck=True, byteRoundTrip=True, encryptedOffsite=True,
+                 productionCutover=False, applicationChanged=False, dailyBackupConfigured=False)
+    atomic_private_json(directory / 'offsite-proof.json', proof)
+    return proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument('--plan', metavar='RUN')
     choice.add_argument('--backup', metavar='RUN')
     parser.add_argument('--setup', action='store_true', help='First-time interactive R2 configuration')
+    parser.add_argument('--storage-client', type=pathlib.Path, help='Reviewed shared Storage client')
+    parser.add_argument('--storage-config', type=pathlib.Path, help='Private repository configuration')
     args = parser.parse_args()
+    shared = bool(args.storage_client and args.storage_config)
+    if bool(args.storage_client) != bool(args.storage_config) or (shared and args.setup):
+        raise RuntimeError('Supply both shared Storage options; initialize shared repository separately')
     if os.geteuid() != 0:
         raise RuntimeError('Run with sudo in the existing VPS SSH terminal')
     os.umask(0o077)
     directory, hashes = validate_archive(args.plan or args.backup)
-    plan = dict(mode='offsite-backup' if args.backup else 'plan', bucket=BUCKET,
+    plan = dict(mode='offsite-backup' if args.backup else 'plan',
+                transport='shared-storage-restic' if shared else 'legacy-s3-restic',
+                bucket=None if shared else BUCKET,
                 backupBytes=(directory / 'insight.dump').stat().st_size,
                 backupSHA256=hashes['insight.dump'], clientMemoryMiB=256,
                 applicationChanged=False, productionCutover=False, databaseRead=False)
@@ -249,6 +288,15 @@ def main():
     with (STATE / '.lock').open('a') as lock:
         private_path(STATE / '.lock')
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if shared:
+            # No legacy R2 credentials, Docker pull or S3-specific setup.
+            _, fresh_hashes = validate_archive(args.backup)
+            if fresh_hashes != hashes:
+                raise RuntimeError('Archive changed; refusing this backup')
+            proof = shared_storage_copy(args.storage_client, args.storage_config, directory, hashes)
+            print(json.dumps(proof), flush=True)
+            print('Shared off-site backup verified. Application and Neon unchanged.', flush=True)
+            return
         config = (configure() if args.setup and not (STATE / 'config.json').exists()
                   else load_config())
         image = pinned_image(config, args.setup)

@@ -123,5 +123,29 @@ class BackupGuards(unittest.TestCase):
         self.assertFalse((self.directory / 'offsite-proof.json').exists())
 
 
+    def test_shared_storage_proof_and_scope(self):
+        _, hashes = module.validate_archive(self.run)
+        client = self.root / 'client.py'
+        client.write_text('# fixture')
+        client.chmod(0o600)
+        config = self.root / 'storage.json'
+        config.write_text(json.dumps(dict(tenant='insight', repository='postgres17')))
+        config.chmod(0o600)
+        proof = dict(snapshot='a' * 64, byteRoundTrip=True, fullRepositoryCheck=True,
+                     sha256={str(self.directory / name): hashes[name] for name in module.FILES})
+        response = subprocess.CompletedProcess([], 0, stdout=(json.dumps(proof) + '\nTRIGENYS_OFFSITE_BACKUP_VERIFIED\n').encode())
+        with patch.object(module, 'STORAGE_CLIENT_SHA256', module.digest(client)), \
+                patch.object(module, 'command', return_value=response) as runner:
+            self.assertTrue(module.shared_storage_copy(client, config, self.directory, hashes)['encryptedOffsite'])
+            self.assertIn('--full-check', runner.call_args.args[0])
+            (self.directory / 'offsite-proof.json').unlink()
+            response.stdout = (json.dumps({**proof, 'sha256': {}}) + '\nTRIGENYS_OFFSITE_BACKUP_VERIFIED\n').encode()
+            with self.assertRaisesRegex(RuntimeError, 'proof mismatch'):
+                module.shared_storage_copy(client, config, self.directory, hashes)
+            self.assertFalse((self.directory / 'offsite-proof.json').exists())
+            config.write_text(json.dumps(dict(tenant='virtual-learn', repository='authority')))
+            with self.assertRaisesRegex(RuntimeError, 'Wrong shared'):
+                module.shared_storage_copy(client, config, self.directory, hashes)
+
 if __name__ == '__main__':
     unittest.main()
