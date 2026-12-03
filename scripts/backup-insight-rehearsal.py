@@ -225,8 +225,8 @@ def offsite_copy(run, directory, hashes):
     return proof
 
 
-# Exact shared client from Trigenys/trigenys-storage@8e7c397878b1921283ddb19d00fbb3d6f41bed7b.
-STORAGE_CLIENT_SHA256 = '03e2b05db7b267a5b0e6954629bd8a4ad02daefeb811ae7d7f0b9b2d343b424d'
+# Exact shared client from Trigenys/trigenys-storage@0bbd2ab7c1fe3a653eda0265b9cd707186928d87.
+STORAGE_CLIENT_SHA256 = '2f9d35f7653312cbfeddfd60065c420350d2d0e13fb379e7e91b521fc8aee986'
 
 
 def shared_storage_copy(client, config, directory, hashes):
