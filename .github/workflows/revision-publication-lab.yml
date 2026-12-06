@@ -1,0 +1,40 @@
+name: Revision publication qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/automation/revision*.ts'
+      - 'tests/int/revisionPublication.int.spec.ts'
+      - '.github/workflows/revision-publication-lab.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+permissions:
+  contents: read
+jobs:
+  isolated-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: insight_revision_lab
+          POSTGRES_USER: lab
+          POSTGRES_PASSWORD: lab
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lab -d insight_revision_lab"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      INSIGHT_REVISION_LAB_DATABASE_URL: postgresql://lab:lab@127.0.0.1:5432/insight_revision_lab
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && corepack prepare pnpm@10 --activate
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run --config vitest.config.mts tests/int/revisionPublication.int.spec.ts
