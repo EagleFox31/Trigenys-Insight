@@ -1,9 +1,14 @@
 // @vitest-environment node
+import { createHmac } from 'node:crypto'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { readRevisionManifest } from '@/automation/revisionManifest'
 import { publishDocumentInTransaction } from '@/automation/revisionPublication'
+import { publishReviewedRevision } from '@/automation/reviewedPublication'
+import { refreshCommittedPublication } from '@/collections/Posts/hooks/revalidatePost'
+
+vi.mock('@/collections/Posts/hooks/revalidatePost', () => ({ refreshCommittedPublication: vi.fn(async () => {}) }))
 
 // Intentionally separate from the real application config and credentials.
 // Run only on an explicitly named disposable loopback DB in CI. No plugins,
@@ -56,7 +61,7 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
           { name: 'slug', type: 'text', required: true },
           { name: 'content', type: 'json', localized: true, required: true },
         ],
-        versions: { drafts: true, maxPerDoc: 50 },
+        versions: { drafts: { schedulePublish: true }, maxPerDoc: 50 },
       }],
     }) })
   }, 60000)
@@ -118,4 +123,31 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
       expect((await readRevisionManifest(req, { postId, version: 'published' })).documentHash).toBe(expected.documentHash)
     }
   }, 30000)
+  it('executes a signed Studio handoff and reconciles replay on committed public state', async () => {
+    const postId = await seed()
+    const req = await createLocalReq({}, payload)
+    const expected = await readRevisionManifest(req, { postId, version: 'latest' })
+    const key = 'fixture-series-permit-lab-fixture-key-123456'
+    const now = Date.now()
+    const grant = { v: 1, postId, documentHash: expected.documentHash,
+      approvalId: '11111111-1111-4111-8111-111111111111',
+      taskId: '22222222-2222-4222-8222-222222222222',
+      productionKey: 'series:insight:lab:1:intro', publishAt: now - 1000, issuedAt: now, expiresAt: now + 120000 }
+    const sign = (claim: object) => {
+      const encoded = Buffer.from(JSON.stringify(claim)).toString('base64url')
+      return encoded + '.' + createHmac('sha256', key).update('studio-series-v1.' + encoded).digest('hex')
+    }
+    vi.stubEnv('INSIGHT_SERIES_PERMIT_SECRET', key)
+    try {
+      await expect(publishReviewedRevision(req, sign({ ...grant, documentHash: '0'.repeat(64) })))
+        .rejects.toMatchObject({ code: 'approved_document_changed' })
+      expect(refreshCommittedPublication).not.toHaveBeenCalled()
+      expect((await readRevisionManifest(req, { postId, version: 'latest' })).status).toBe('draft')
+      const first = await publishReviewedRevision(req, sign(grant))
+      expect(first).toMatchObject({ status: 'PUBLISHED', changed: true, documentHash: expected.documentHash, refreshPending: false })
+      expect((await readRevisionManifest(req, { postId, version: 'published' })).documentHash).toBe(expected.documentHash)
+      expect(await publishReviewedRevision(req, sign(grant))).toMatchObject({ status: 'PUBLISHED', changed: false })
+      expect(refreshCommittedPublication).toHaveBeenCalledTimes(2)
+    } finally { vi.unstubAllEnvs() }
+  })
 })
