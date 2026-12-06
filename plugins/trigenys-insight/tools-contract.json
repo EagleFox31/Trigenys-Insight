@@ -1125,6 +1125,51 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "Read the observed bilingual document fingerprint for the latest or public article, with no locale fallback. Detects changes during repeated observation. Does not verify referenced asset bytes, provide an immutable revision, or authorize publication.",
+      "execution": {
+        "taskSupport": "forbidden"
+      },
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "properties": {
+          "postId": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "default": "latest",
+            "enum": [
+              "latest",
+              "published"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "postId"
+        ],
+        "type": "object"
+      },
+      "name": "insight_get_revision_manifest"
+    },
+    {
+      "_meta": {
+        "securitySchemes": [
+          {
+            "scopes": [
+              "editorial:read"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "List author IDs and public names. No credentials or email addresses are returned.",
       "execution": {
         "taskSupport": "forbidden"

@@ -90,3 +90,51 @@ export async function readRevisionManifest(
     referenceIntegrity: 'unverified', publicationAuthorization: false,
   }
 }
+
+// A native version row is a candidate revision reference, not a durable pin:
+// Payload can prune versions or replace autosaves. Verify both locales and
+// the parent, and compare the exact document hash with approved evidence.
+// This helper is intentionally not exposed as a scheduling or write command.
+export async function inspectNativeRevision(
+  req: PayloadRequest,
+  input: { postId: number; versionId: number; expectedDocumentHash: string },
+) {
+  if (!Number.isSafeInteger(input.postId) || input.postId < 1 ||
+      !Number.isSafeInteger(input.versionId) || input.versionId < 1 ||
+      !/^[a-f0-9]{64}$/.test(input.expectedDocumentHash))
+    throw new EditorialError(400, 'invalid_revision_reference')
+  const read = async (locale: Locale) => {
+    const row = await req.payload.findVersionByID({
+      collection: 'posts', id: input.versionId, locale, fallbackLocale: false,
+      depth: 0, overrideAccess: true, req,
+    })
+    // The local API returns a version envelope, not a live Post.
+    const envelope = row as unknown as {
+      id: number; parent: number | { id: number }; version: Omit<Post, 'id'>;
+      autosave?: boolean | null; updatedAt?: string;
+    }
+    const parent = typeof envelope.parent === 'object' && envelope.parent !== null
+      ? envelope.parent.id : envelope.parent
+    if (envelope.id !== input.versionId || parent !== input.postId || !envelope.version ||
+        envelope.autosave === true)
+      throw new EditorialError(409, 'invalid_native_revision')
+    const result = evidence({ ...envelope.version, id: parent }, parent, 'latest', locale)
+    return { ...result, rowUpdatedAt: envelope.updatedAt ?? null }
+  }
+  const fr = await read('fr')
+  const en = await read('en')
+  const againFr = await read('fr')
+  const againEn = await read('en')
+  if (canonical(fr) !== canonical(againFr) || canonical(en) !== canonical(againEn) ||
+      fr.updatedAt !== en.updatedAt || fr.status !== en.status || fr.rowUpdatedAt !== en.rowUpdatedAt)
+    throw new EditorialError(409, 'native_revision_changed_during_observation')
+  const localeHashes = { fr: fr.hash, en: en.hash }
+  const documentHash = hash({ algorithm, postId: input.postId, localeHashes })
+  if (documentHash !== input.expectedDocumentHash)
+    throw new EditorialError(409, 'native_revision_digest_mismatch')
+  return {
+    postId: input.postId, versionId: input.versionId, algorithm, documentHash,
+    localeHashes, status: fr.status, retentionGuaranteed: false as const,
+    referenceIntegrity: 'unverified' as const, publicationAuthorization: false as const,
+  }
+}

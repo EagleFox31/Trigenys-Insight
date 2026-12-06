@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PayloadRequest } from 'payload'
 import type { Post } from '@/payload-types'
-import { readRevisionManifest } from '@/automation/revisionManifest'
+import { inspectNativeRevision, readRevisionManifest } from '@/automation/revisionManifest'
 import { operationScopes } from '@/automation/oauth/core'
 import { operationSchema } from '../../packages/insight-automation/src/schema'
 
@@ -57,5 +57,29 @@ describe('bilingual revision observation', () => {
     expect(result.documentHash).toBe(latest.documentHash)
     expect(result.status).toBe('published')
     expect(published.findByID).toHaveBeenCalledWith(expect.objectContaining({ draft: false }))
+  })
+})
+
+describe('native version candidate', () => {
+  const native = (overrides: Record<string, unknown> = {}) => {
+    const findVersionByID = vi.fn(async ({ locale }: { locale: 'fr' | 'en' }) => ({
+      id: 77, parent: 42, version: doc(locale), autosave: false,
+      updatedAt: '2026-12-01T10:00:00Z', ...overrides,
+    }))
+    return { findVersionByID, req: { payload: { findVersionByID } } as unknown as PayloadRequest }
+  }
+  it('matches the native version against the bilingual manifest without publishing', async () => {
+    const expected = await readRevisionManifest(setup(locale => doc(locale)).req, input)
+    const { req, findVersionByID } = native()
+    const result = await inspectNativeRevision(req, { postId: 42, versionId: 77, expectedDocumentHash: expected.documentHash })
+    expect(result).toMatchObject({ versionId: 77, documentHash: expected.documentHash, retentionGuaranteed: false, publicationAuthorization: false })
+    expect(findVersionByID).toHaveBeenCalledWith(expect.objectContaining({ id: 77, locale: 'en', fallbackLocale: false, depth: 0 }))
+  })
+  it('rejects cross-post versions, autosaves and digest mismatch', async () => {
+    const expected = await readRevisionManifest(setup(locale => doc(locale)).req, input)
+    const args = { postId: 42, versionId: 77, expectedDocumentHash: expected.documentHash }
+    await expect(inspectNativeRevision(native({ parent: 43 }).req, args)).rejects.toMatchObject({ code: 'invalid_native_revision' })
+    await expect(inspectNativeRevision(native({ autosave: true }).req, args)).rejects.toMatchObject({ code: 'invalid_native_revision' })
+    await expect(inspectNativeRevision(native().req, { ...args, expectedDocumentHash: '0'.repeat(64) })).rejects.toMatchObject({ code: 'native_revision_digest_mismatch' })
   })
 })
