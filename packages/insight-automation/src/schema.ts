@@ -137,6 +137,23 @@ export const postSelectorSchema = z
 export const getPostSchema = postSelectorSchema
   .extend({ version: z.enum(['latest', 'published']).default('latest') })
   .strict()
+export const revisionManifestSchema = z.object({
+  postId: id,
+  version: z.enum(['latest', 'published']).default('latest'),
+}).strict()
+export type RevisionManifestInput = z.input<typeof revisionManifestSchema>
+export type RevisionManifestResult = {
+  ok: true
+  postId: number
+  version: 'latest' | 'published'
+  algorithm: 'insight-post-document-v1-sha256'
+  documentHash: string
+  localeHashes: { fr: string; en: string }
+  updatedAt: string
+  status: 'draft' | 'published'
+  referenceIntegrity: 'unverified'
+  publicationAuthorization: false
+}
 export const articleViewsSchema = z.object({
   postId: id,
   days: z.number().int().min(1).max(365).default(30),
@@ -552,6 +569,7 @@ export const operationSchema = z.discriminatedUnion('operation', [
   uploadSchema.extend({ operation: z.literal('upload-media') }),
   sourceSchema.extend({ operation: z.literal('upsert-source') }),
   getPostSchema.extend({ operation: z.literal('get-post') }),
+  revisionManifestSchema.extend({ operation: z.literal('get-revision-manifest') }),
   slugPlanSchema.extend({ operation: z.literal('plan-slug-change') }),
   slugApplySchema.extend({ operation: z.literal('apply-slug-change') }),
   categoryMergePlanSchema.extend({ operation: z.literal('plan-category-merge') }),

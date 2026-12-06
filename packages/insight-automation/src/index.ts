@@ -9,6 +9,8 @@ import {
   type MediaResult,
   type ReferenceResult,
   type PostResult,
+  type RevisionManifestInput,
+  type RevisionManifestResult,
   type ArticleViewsInput,
   type ArticleViewsResult,
   type SlugPlanInput,
@@ -176,6 +178,9 @@ export class InsightClient {
   }
   getPostById(postId: number, locale: 'fr' | 'en' = 'fr', version: 'latest' | 'published' = 'latest') {
     return this.request<PostResult>({ operation: 'get-post', postId, locale, version })
+  }
+  getRevisionManifest(input: RevisionManifestInput) {
+    return this.request<RevisionManifestResult>({ ...input, operation: 'get-revision-manifest' })
   }
   getArticleViews(input: ArticleViewsInput & { postId: number }) {
     const { postId, days, locale } = input
