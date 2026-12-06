@@ -179,6 +179,9 @@ export class InsightClient {
   getPostById(postId: number, locale: 'fr' | 'en' = 'fr', version: 'latest' | 'published' = 'latest') {
     return this.request<PostResult>({ operation: 'get-post', postId, locale, version })
   }
+  publishReviewedRevision(permit: string) {
+    return this.request({ operation: 'publish-reviewed-revision', permit })
+  }
   getRevisionManifest(input: RevisionManifestInput) {
     return this.request<RevisionManifestResult>({ ...input, operation: 'get-revision-manifest' })
   }

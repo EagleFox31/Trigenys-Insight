@@ -26,7 +26,7 @@ async function seed() {
 
 async function transaction(action: (req: PayloadRequest) => Promise<void>) {
   const req = await createLocalReq({}, payload)
-  const id = await payload.db.beginTransaction()
+  const id = await payload.db.beginTransaction({ isolationLevel: 'serializable' })
   if (id == null) throw new Error('Transactions required')
   req.transactionID = id
   try {

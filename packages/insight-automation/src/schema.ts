@@ -137,6 +137,9 @@ export const postSelectorSchema = z
 export const getPostSchema = postSelectorSchema
   .extend({ version: z.enum(['latest', 'published']).default('latest') })
   .strict()
+export const reviewedPublicationSchema = z.object({
+  permit: z.string().min(1).max(4096),
+}).strict()
 export const revisionManifestSchema = z.object({
   postId: id,
   version: z.enum(['latest', 'published']).default('latest'),
@@ -570,6 +573,7 @@ export const operationSchema = z.discriminatedUnion('operation', [
   sourceSchema.extend({ operation: z.literal('upsert-source') }),
   getPostSchema.extend({ operation: z.literal('get-post') }),
   revisionManifestSchema.extend({ operation: z.literal('get-revision-manifest') }),
+  reviewedPublicationSchema.extend({ operation: z.literal('publish-reviewed-revision') }),
   slugPlanSchema.extend({ operation: z.literal('plan-slug-change') }),
   slugApplySchema.extend({ operation: z.literal('apply-slug-change') }),
   categoryMergePlanSchema.extend({ operation: z.literal('plan-category-merge') }),
