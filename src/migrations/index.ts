@@ -16,6 +16,8 @@ import * as migration_20261014_121500_add_mcp_oauth from './20261014_121500_add_
 import * as migration_20261030_093000_retire_categories from './20261030_093000_retire_categories'
 import * as migration_20261101_160000_article_views from './20261101_160000_article_views'
 
+import * as migration_20261206_150000_revision_pins from './20261206_150000_revision_pins'
+
 export const migrations = [
   // Keep migrations in chronological order.
   {
@@ -65,5 +67,10 @@ export const migrations = [
     up: migration_20261101_160000_article_views.up,
     down: migration_20261101_160000_article_views.down,
     name: '20261101_160000_article_views',
+  },
+  {
+    up: migration_20261206_150000_revision_pins.up,
+    down: migration_20261206_150000_revision_pins.down,
+    name: '20261206_150000_revision_pins',
   },
 ]

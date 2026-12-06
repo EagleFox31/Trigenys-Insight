@@ -12,7 +12,7 @@ export function authorizedEditorialRequest(authorization: string | null): boolea
   return timingSafeEqual(actual, Buffer.from(expected, 'hex'))
 }
 
-// Dedicated credential for Studio inventory only. It does not authorize MCP,
+// Dedicated credential for Studio inventory and document fingerprints only. It does not authorize MCP,
 // publishing, edits, scheduling, or any other automation operation.
 export function authorizedStudioInventoryRequest(authorization: string | null): boolean {
   if (!authorization?.startsWith('Bearer ')) return false

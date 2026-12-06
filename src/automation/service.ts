@@ -2,6 +2,8 @@ import { executeBufferOperation } from '@/integrations/buffer/service'
 import { socialArticleStatus } from '@/integrations/buffer/store'
 import { articleViewSummary } from '@/lib/articleViews/store'
 import { getArticleViews } from './articleViews'
+import { readRevisionManifest } from './revisionManifest'
+import { publishReviewedRevision } from './reviewedPublication'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { resolveMediaStorage } from '@/storage/config'
@@ -50,6 +52,8 @@ export async function executeEditorialOperation(
       throw new EditorialError(503, 'article_views_unavailable')
     }
   }
+  if (input.operation === 'publish-reviewed-revision') return publishReviewedRevision(req, input.permit)
+  if (input.operation === 'get-revision-manifest') return readRevisionManifest(req, input)
   if (input.operation === 'list-posts') return listEditorialPosts(req, input)
   if (input.operation === 'plan-slug-change') return planSlugChange(req, input)
   if (input.operation === 'apply-slug-change') return applySlugChange(req, input)

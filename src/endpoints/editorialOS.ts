@@ -33,7 +33,7 @@ export const editorialOSEndpoint: Endpoint = {
       )
     }
     const storedSocialInventory = parsed.data.operation === 'buffer-list-posts' && parsed.data.refresh !== true
-    if (inventoryOnly && parsed.data.operation !== 'list-posts' && !storedSocialInventory) {
+    if (inventoryOnly && parsed.data.operation !== 'list-posts' && parsed.data.operation !== 'get-revision-manifest' && !storedSocialInventory) {
       return Response.json({ error: 'insufficient_scope' }, { status: 403 })
     }
     try {

@@ -8,6 +8,8 @@ import {
   bufferCancelSchema,
   articleSchema,
   getPostSchema,
+  revisionManifestSchema,
+  reviewedPublicationSchema,
   articleViewsSchema,
   topArticlesSchema,
   slugPlanSchema,
@@ -83,6 +85,14 @@ export function createInsightMCPServer(backend: EditorialBackend): McpServer {
   }
   const oauth = (scopes: string[]) => ({ securitySchemes: [{ type: 'oauth2', scopes }] })
 
+  server.registerTool('insight_publish_reviewed_revision', {
+    description: "Publish the exact bilingual document authorized by a short-lived signed Studio permit, only at or after its approved target date. Rechecks the document transactionally and verifies committed public state. Requires editorial publication scope and configured shared permit key. Never schedules Buffer or substitutes a newer draft.",
+    inputSchema: reviewedPublicationSchema.shape, annotations: write, _meta: oauth(['editorial:write', 'editorial:publish']),
+  }, input => execute({ ...input, operation: 'publish-reviewed-revision' }))
+  server.registerTool('insight_get_revision_manifest', {
+    description: 'Read the observed bilingual document fingerprint for the latest or public article, with no locale fallback. Detects changes during repeated observation. Does not verify referenced asset bytes, provide an immutable revision, or authorize publication.',
+    inputSchema: revisionManifestSchema.shape, annotations: read, _meta: oauth(['editorial:read']),
+  }, input => execute({ ...input, operation: 'get-revision-manifest' }))
   server.registerTool('insight_get_article_views', {
     description: 'Read recorded article openings over 1–365 calendar days (default 30, Africa/Douala). One view per article/IP per rolling 24h across FR/EN; not unique people. Optional locale filters the first counted language. Returns trackingSince: no historical visits are invented. Read only; no IPs or fingerprints exposed. get_post also includes total/7-day/30-day articleViews.',
     inputSchema: articleViewsSchema.shape, annotations: read, _meta: oauth(['editorial:read']),

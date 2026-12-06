@@ -162,3 +162,12 @@ export const revalidateDelete: CollectionAfterDeleteHook<Post> = async ({
 
   return doc
 }
+
+/** Side effects only after the guarded publisher verifies committed state. */
+export async function refreshCommittedPublication(payload: Payload, id: number) {
+  const post = await payload.findByID({ collection: 'posts', id, draft: false, depth: 0, overrideAccess: true })
+  if (post._status !== 'published' || !post.slug) throw new Error('Public post unavailable')
+  revalidatePublicPostPaths(post.slug)
+  revalidateEditorialSitemaps()
+  await notifyIndexNow(payload, await getLocalizedPostUrls({ payload, id, slug: post.slug }), 'reviewed publication')
+}
