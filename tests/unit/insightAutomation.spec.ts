@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { InsightClient, InsightAPIError } from '../../packages/insight-automation/src/index'
-import { createInsightMCPServer } from '../../packages/insight-automation/src/mcp'
+import { createInsightMCPServer, HERO_IMAGE_RULE } from '../../packages/insight-automation/src/mcp'
 import { articleSchema, operationSchema } from '../../packages/insight-automation/src/schema'
 import { editorialOSEndpoint } from '@/endpoints/editorialOS'
 import { authorizedEditorialRequest, authorizedEditorialSession } from '@/automation/auth'
@@ -492,6 +492,16 @@ describe('MCP protocol', () => {
     try {
       const tools = await client.listTools()
       expect(tools.tools.map((tool) => tool.name)).toContain('insight_publish')
+      for (const name of [
+        'insight_upload_media',
+        'insight_create_draft',
+        'insight_publish',
+        'insight_update_content',
+      ]) {
+        const description = tools.tools.find((tool) => tool.name === name)?.description
+        expect(description, name).toContain(HERO_IMAGE_RULE)
+      }
+      expect(HERO_IMAGE_RULE).toMatch(/text-free/)
       const result = await client.callTool({ name: 'insight_create_draft', arguments: article })
       expect(result.isError).not.toBe(true)
       expect(db.posts).toHaveLength(1)

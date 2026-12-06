@@ -63,6 +63,15 @@ The SDK requires Node.js 20+ (native fetch). It rejects public HTTP origins, emb
 credentials, redirects and base URLs containing a path. It never retries publication
 automatically. Reuse the same key when retrying a request after a timeout.
 
+## Hero image rule
+
+`heroImage` must be a text-free illustration or photo: no title, headline, figures, dates, logo, watermark or caption baked into the image. On desktop the homepage carousel overlays the article title and excerpt on the hero image, so embedded text collides with the overlay and is duplicated on article cards.
+
+- Text banners for social networks go to `socialMediaId` (1080 × 1350, see [buffer-distribution.md](buffer-distribution.md)).
+- Infographics and annotated charts go in the body through `[[IMAGE:name]]` markers.
+
+The rule is part of the MCP tool descriptions (`HERO_IMAGE_RULE` in `packages/insight-automation/src/mcp.ts`), so every MCP client reads it before uploading or publishing. `tests/unit/insightAutomation.spec.ts` locks it into `insight_upload_media`, `insight_create_draft`, `insight_publish` and `insight_update_content`. There is no automatic text detection: an alt-text heuristic missed a third of the banners and OCR is too heavy for the VPS, and a false "no text" signal would be worse than none. Visual review stays the check.
+
 ## SDK workflow
 
 ```ts
