@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PayloadRequest } from 'payload'
 import type { Post } from '@/payload-types'
 import { inspectNativeRevision, readRevisionManifest } from '@/automation/revisionManifest'
+import { pinNativeRevision, readRevisionPin } from '@/automation/revisionPins'
 import { operationScopes } from '@/automation/oauth/core'
 import { operationSchema } from '../../packages/insight-automation/src/schema'
 
@@ -73,7 +74,7 @@ describe('native version candidate', () => {
     const { req, findVersionByID } = native()
     const result = await inspectNativeRevision(req, { postId: 42, versionId: 77, expectedDocumentHash: expected.documentHash })
     expect(result).toMatchObject({ versionId: 77, documentHash: expected.documentHash, retentionGuaranteed: false, publicationAuthorization: false })
-    expect(findVersionByID).toHaveBeenCalledWith(expect.objectContaining({ id: 77, locale: 'en', fallbackLocale: false, depth: 0 }))
+    expect(findVersionByID).toHaveBeenCalledWith(expect.objectContaining({ id: '77', locale: 'en', fallbackLocale: false, depth: 0 }))
   })
   it('rejects cross-post versions, autosaves and digest mismatch', async () => {
     const expected = await readRevisionManifest(setup(locale => doc(locale)).req, input)
@@ -81,5 +82,54 @@ describe('native version candidate', () => {
     await expect(inspectNativeRevision(native({ parent: 43 }).req, args)).rejects.toMatchObject({ code: 'invalid_native_revision' })
     await expect(inspectNativeRevision(native({ autosave: true }).req, args)).rejects.toMatchObject({ code: 'invalid_native_revision' })
     await expect(inspectNativeRevision(native().req, { ...args, expectedDocumentHash: '0'.repeat(64) })).rejects.toMatchObject({ code: 'native_revision_digest_mismatch' })
+  })
+})
+
+describe('durable revision document pin', () => {
+  function pinFixture() {
+    const findVersionByID = vi.fn(async ({ locale }: { locale: 'fr' | 'en' }) => ({
+      id: 77, parent: 42, version: doc(locale), autosave: false,
+      updatedAt: '2026-12-01T10:00:00Z',
+    }))
+    let saved: Record<string, unknown> | undefined
+    const query = vi.fn(async (sql: string, values: unknown[]) => {
+      if (sql.startsWith('INSERT')) {
+        saved ??= {
+          post_id: values[0], native_version_id: values[1], algorithm: values[2],
+          document_hash: values[3], documents: JSON.parse(String(values[4])),
+          created_at: '2026-12-06T15:00:00Z',
+        }
+        return { rows: [] }
+      }
+      return { rows: saved ? [saved] : [] }
+    })
+    return {
+      req: { payload: { findVersionByID, db: { pool: { query } } } } as unknown as PayloadRequest,
+      findVersionByID, query,
+      corrupt: () => { if (saved) saved.documents = { fr: { id: 42 }, en: { id: 42 } } },
+    }
+  }
+  it('retains the document after native history disappears and replays without another write', async () => {
+    const expected = await readRevisionManifest(setup(locale => doc(locale)).req, input)
+    const fixture = pinFixture()
+    const args = { postId: 42, versionId: 77, expectedDocumentHash: expected.documentHash }
+    const first = await pinNativeRevision(fixture.req, args)
+    expect(first).toMatchObject({ documentRetained: true, documentHash: expected.documentHash, publicationAuthorization: false })
+    expect(fixture.findVersionByID).toHaveBeenCalledTimes(4)
+    fixture.findVersionByID.mockRejectedValue(new Error('Native version pruned'))
+    expect(await pinNativeRevision(fixture.req, args)).toEqual(first)
+    expect(await readRevisionPin(fixture.req, args)).toEqual(first)
+    expect(fixture.findVersionByID).toHaveBeenCalledTimes(4)
+    expect(fixture.query.mock.calls.filter(([sql]) => sql.startsWith('INSERT'))).toHaveLength(1)
+  })
+  it('does not pin a wrong digest and detects corruption on read', async () => {
+    const expected = await readRevisionManifest(setup(locale => doc(locale)).req, input)
+    const fixture = pinFixture()
+    const args = { postId: 42, versionId: 77, expectedDocumentHash: expected.documentHash }
+    await expect(pinNativeRevision(fixture.req, { ...args, expectedDocumentHash: '0'.repeat(64) })).rejects.toMatchObject({ code: 'native_revision_digest_mismatch' })
+    expect(fixture.query.mock.calls.filter(([sql]) => sql.startsWith('INSERT'))).toHaveLength(0)
+    await pinNativeRevision(fixture.req, args)
+    fixture.corrupt()
+    await expect(readRevisionPin(fixture.req, args)).rejects.toMatchObject({ code: 'pinned_document_digest_mismatch' })
   })
 })

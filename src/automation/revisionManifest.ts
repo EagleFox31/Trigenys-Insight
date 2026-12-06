@@ -5,7 +5,8 @@ import type { RevisionManifestResult } from '../../packages/insight-automation/s
 import { inspectContent } from './contentInspection'
 import { EditorialError } from './errors'
 
-const algorithm = 'insight-post-document-v1-sha256' as const
+export const revisionDocumentAlgorithm = 'insight-post-document-v1-sha256' as const
+const algorithm = revisionDocumentAlgorithm
 const locales = ['fr', 'en'] as const
 type Locale = (typeof locales)[number]
 
@@ -95,7 +96,7 @@ export async function readRevisionManifest(
 // Payload can prune versions or replace autosaves. Verify both locales and
 // the parent, and compare the exact document hash with approved evidence.
 // This helper is intentionally not exposed as a scheduling or write command.
-export async function inspectNativeRevision(
+export async function captureNativeRevision(
   req: PayloadRequest,
   input: { postId: number; versionId: number; expectedDocumentHash: string },
 ) {
@@ -105,21 +106,22 @@ export async function inspectNativeRevision(
     throw new EditorialError(400, 'invalid_revision_reference')
   const read = async (locale: Locale) => {
     const row = await req.payload.findVersionByID({
-      collection: 'posts', id: input.versionId, locale, fallbackLocale: false,
+      collection: 'posts', id: String(input.versionId), locale, fallbackLocale: false,
       depth: 0, overrideAccess: true, req,
     })
     // The local API returns a version envelope, not a live Post.
     const envelope = row as unknown as {
-      id: number; parent: number | { id: number }; version: Omit<Post, 'id'>;
+      id: string | number; parent: number | { id: number }; version: Omit<Post, 'id'>;
       autosave?: boolean | null; updatedAt?: string;
     }
     const parent = typeof envelope.parent === 'object' && envelope.parent !== null
       ? envelope.parent.id : envelope.parent
-    if (envelope.id !== input.versionId || parent !== input.postId || !envelope.version ||
+    if (String(envelope.id) !== String(input.versionId) || parent !== input.postId || !envelope.version ||
         envelope.autosave === true)
       throw new EditorialError(409, 'invalid_native_revision')
-    const result = evidence({ ...envelope.version, id: parent }, parent, 'latest', locale)
-    return { ...result, rowUpdatedAt: envelope.updatedAt ?? null }
+    const post = { ...envelope.version, id: parent }
+    const result = evidence(post, parent, 'latest', locale)
+    return { ...result, document: project(post), rowUpdatedAt: envelope.updatedAt ?? null }
   }
   const fr = await read('fr')
   const en = await read('en')
@@ -134,7 +136,38 @@ export async function inspectNativeRevision(
     throw new EditorialError(409, 'native_revision_digest_mismatch')
   return {
     postId: input.postId, versionId: input.versionId, algorithm, documentHash,
-    localeHashes, status: fr.status, retentionGuaranteed: false as const,
+    localeHashes, documents: { fr: fr.document, en: en.document }, status: fr.status, retentionGuaranteed: false as const,
     referenceIntegrity: 'unverified' as const, publicationAuthorization: false as const,
   }
+}
+
+export async function inspectNativeRevision(
+  req: PayloadRequest,
+  input: { postId: number; versionId: number; expectedDocumentHash: string },
+) {
+  const snapshot = await captureNativeRevision(req, input)
+  // Keep the inspection response metadata-only; documents are internal.
+  return {
+    postId: snapshot.postId, versionId: snapshot.versionId, algorithm: snapshot.algorithm,
+    documentHash: snapshot.documentHash, localeHashes: snapshot.localeHashes, status: snapshot.status,
+    retentionGuaranteed: false as const, referenceIntegrity: 'unverified' as const,
+    publicationAuthorization: false as const,
+  }
+}
+
+export function verifyPinnedDocuments(postId: number, documents: unknown, expected: string) {
+  if (!documents || typeof documents !== 'object' || Array.isArray(documents))
+    throw new EditorialError(409, 'invalid_pinned_document')
+  const rows = documents as Record<string, unknown>
+  const localeHashes = Object.fromEntries(locales.map(locale => {
+    const doc = rows[locale]
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc) ||
+        (doc as Record<string, unknown>).id !== postId)
+      throw new EditorialError(409, 'invalid_pinned_document')
+    return [locale, hash({ algorithm, locale, document: doc })]
+  })) as { fr: string; en: string }
+  const documentHash = hash({ algorithm, postId, localeHashes })
+  if (documentHash !== expected)
+    throw new EditorialError(409, 'pinned_document_digest_mismatch')
+  return { documentHash, localeHashes }
 }
