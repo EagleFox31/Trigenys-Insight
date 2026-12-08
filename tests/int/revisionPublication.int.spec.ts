@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHmac, randomUUID } from 'node:crypto'
-import { reserveSocialIntent } from '@/integrations/buffer/intentLedger'
+import { reserveSocialIntent, bindBlockedSocialIntent } from '@/integrations/buffer/intentLedger'
 import { intentLedgerDDL, intentLedgerRollbackDDL } from '@/migrations/20261208_090000_social_intents'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
@@ -154,7 +154,18 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
   })
 
   describe('durable social intent reservations (no provider calls)', () => {
-    beforeAll(async () => { await payload.db.pool.query(intentLedgerDDL) })
+    beforeAll(async () => {
+      await payload.db.pool.query(intentLedgerDDL)
+      // DDL reproduced from historical 20261015_224500 migration, minus its
+      // bootstrap seed and secondary indexes. No actual provider or scheduler.
+      await payload.db.pool.query(`CREATE TABLE insight_social_exports (
+        id uuid PRIMARY KEY, post_id integer NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        idempotency_key varchar(200) NOT NULL UNIQUE, body_hash varchar(64) NOT NULL,
+        state varchar(30) NOT NULL, request jsonb NOT NULL, remote_post_id text UNIQUE, remote_status text,
+        last_error text, attempts integer NOT NULL DEFAULT 0,
+        updated_at timestamptz NOT NULL DEFAULT date_trunc('milliseconds', now()), created_at timestamptz NOT NULL DEFAULT now()
+      )`)
+    })
     const approved = (postId: number) => ({
       postId, locale: 'fr' as const, channelId: 'fixture-channel',
       occurrenceKey: 'campaign:lab:initial',
@@ -220,6 +231,46 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
       }
       expect(await reserveSocialIntent(req, input)).toEqual(first)
     })
+    it('binds concurrent requests to exactly one blocked existing-outbox row', async () => {
+      const input = approved(await seed())
+      const receipts = await Promise.all(Array.from({length:12}, async () =>
+        bindBlockedSocialIntent(await createLocalReq({},payload), input)))
+      expect(new Set(receipts.map(r=>r.claimId)).size).toBe(1)
+      expect(new Set(receipts.map(r=>r.exportId)).size).toBe(1)
+      expect(receipts.every(r=>r.exportState==='blocked'&&!r.providerCallAuthorized)).toBe(true)
+      const rows = await payload.db.pool.query('SELECT * FROM insight_social_exports WHERE post_id=$1',[input.postId])
+      expect(rows.rows).toHaveLength(1)
+      expect(rows.rows[0]).toMatchObject({state:'blocked', attempts:0, remote_post_id:null, remote_status:null,
+        request:{postId:input.postId,locale:input.locale,channelId:input.channelId}})
+      expect(rows.rows[0].request).not.toHaveProperty('text')
+      expect(await bindBlockedSocialIntent(await createLocalReq({},payload),input)).toEqual(receipts[0])
+    })
+    it('rolls back a newly reserved claim if insertion of the outbox fails', async () => {
+      const input = approved(await seed())
+      await payload.delete({collection:'posts',id:input.postId})
+      await expect(bindBlockedSocialIntent(await createLocalReq({},payload),input)).rejects.toThrow()
+      const rows = await payload.db.pool.query('SELECT claim_id FROM insight_social_intents WHERE post_id=$1',[input.postId])
+      expect(rows.rows).toHaveLength(0)
+    })
+    it('does not adopt or duplicate a legacy export with unknown occurrence', async () => {
+      const input = approved(await seed())
+      await payload.db.pool.query(`INSERT INTO insight_social_exports (id,post_id,idempotency_key,body_hash,state,request)
+        VALUES ($1,$2,$3,$4,'failed',$5::jsonb)`,[randomUUID(),input.postId,randomUUID(),'c'.repeat(64),
+        JSON.stringify({postId:input.postId,locale:input.locale})])
+      await expect(bindBlockedSocialIntent(await createLocalReq({},payload),input))
+        .rejects.toMatchObject({code:'social_intent_existing_export_review_required'})
+      expect((await payload.db.pool.query('SELECT claim_id FROM insight_social_intents WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
+    })
+    it('keeps link evidence after the outbox cascades away; replay cannot create another export', async () => {
+      const input=approved(await seed())
+      const req=await createLocalReq({},payload)
+      const first=await bindBlockedSocialIntent(req,input)
+      await payload.delete({collection:'posts',id:input.postId})
+      expect((await payload.db.pool.query('SELECT export_id FROM insight_social_intent_exports WHERE claim_id=$1',[first.claimId])).rows[0].export_id).toBe(first.exportId)
+      await expect(bindBlockedSocialIntent(req,input)).rejects.toMatchObject({code:'social_intent_export_recovery_required'})
+      expect((await payload.db.pool.query('SELECT id FROM insight_social_exports WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
+    })
+
   })
 
 })
