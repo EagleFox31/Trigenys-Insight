@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createHmac, randomUUID } from 'node:crypto'
+import { enqueueLegacySocialDraft } from '@/integrations/buffer/producerFence'
 import { reserveSocialIntent, bindBlockedSocialIntent } from '@/integrations/buffer/intentLedger'
 import { intentLedgerDDL, intentLedgerRollbackDDL } from '@/migrations/20261208_090000_social_intents'
 import { postgresAdapter } from '@payloadcms/db-postgres'
@@ -269,6 +270,49 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
       expect((await payload.db.pool.query('SELECT export_id FROM insight_social_intent_exports WHERE claim_id=$1',[first.claimId])).rows[0].export_id).toBe(first.exportId)
       await expect(bindBlockedSocialIntent(req,input)).rejects.toMatchObject({code:'social_intent_export_recovery_required'})
       expect((await payload.db.pool.query('SELECT id FROM insight_social_exports WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
+    })
+
+    it('fences legacy enqueue after a managed reservation and preserves unrelated exact replay',async()=>{
+      const input=approved(await seed())
+      const req=await createLocalReq({},payload)
+      const request={postId:input.postId,locale:input.locale,channelId:input.channelId,
+        channel:{id:input.channelId,service:'linkedin',name:'Fixture',organizationId:'fixture'},text:'Fixture'}
+      await bindBlockedSocialIntent(req,input)
+      await expect(enqueueLegacySocialDraft(req,request,'legacy:'+randomUUID(),'c'.repeat(64)))
+        .rejects.toMatchObject({code:'social_intent_managed_scope'})
+      const other={...request,locale:'en' as const}
+      const key='legacy:'+randomUUID()
+      const first=await enqueueLegacySocialDraft(req,other,key,'d'.repeat(64))
+      expect(await enqueueLegacySocialDraft(req,other,key,'d'.repeat(64))).toEqual(first)
+      await expect(enqueueLegacySocialDraft(req,other,key,'e'.repeat(64)))
+        .rejects.toMatchObject({code:'social_idempotency_conflict'})
+      await expect(enqueueLegacySocialDraft(req,other,'intent:'+randomUUID(),'d'.repeat(64)))
+        .rejects.toMatchObject({code:'social_intent_invalid_legacy_identity'})
+      const count=await payload.db.pool.query('SELECT count(*)::int AS n FROM insight_social_exports WHERE post_id=$1',[input.postId])
+      expect(count.rows[0].n).toBe(2)
+    })
+    it('rejects managed binding when legacy enqueue already committed',async()=>{
+      const input=approved(await seed())
+      const req=await createLocalReq({},payload)
+      const request={postId:input.postId,locale:input.locale,channelId:input.channelId,
+        channel:{id:input.channelId,service:'linkedin',name:'Fixture',organizationId:'fixture'},text:'Fixture'}
+      const legacy=await enqueueLegacySocialDraft(req,request,'legacy:'+randomUUID(),'c'.repeat(64))
+      await expect(bindBlockedSocialIntent(req,input)).rejects.toMatchObject({code:'social_intent_existing_export_review_required'})
+      const rows=await payload.db.pool.query('SELECT id FROM insight_social_exports WHERE post_id=$1',[input.postId])
+      expect(rows.rows).toEqual([{id:legacy.id}])
+    })
+    it('does not enqueue through the legacy path while the existing worker lock is held',async()=>{
+      const input=approved(await seed())
+      const req=await createLocalReq({},payload)
+      const lock=await payload.db.pool.connect()
+      try {
+        await lock.query('BEGIN')
+        await lock.query('SELECT pg_advisory_xact_lock(946321,2)')
+        await expect(enqueueLegacySocialDraft(req,{postId:input.postId,locale:input.locale,channelId:input.channelId,
+          channel:{id:input.channelId,service:'linkedin',name:'Fixture',organizationId:'fixture'},text:'Fixture'},
+          'legacy:'+randomUUID(),'c'.repeat(64))).rejects.toMatchObject({code:'buffer_worker_busy_retry'})
+        expect((await lock.query('SELECT id FROM insight_social_exports WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
+      }finally{await lock.query('ROLLBACK');lock.release()}
     })
 
   })
