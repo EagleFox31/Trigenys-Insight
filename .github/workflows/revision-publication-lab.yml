@@ -145,10 +145,10 @@ jobs:
             docker exec "$LAB_CONTAINER" psql -X -U lab -d "$database" -v ON_ERROR_STOP=1 -At -c "$1"
           }
           historical() {
-            sql "SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM payload_migrations t WHERE id <= 17; SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM posts t; SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM insight_social_exports t"
+            sql "SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY id),'UTF8')),'hex') FROM payload_migrations t WHERE id <= 17; SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY id),'UTF8')),'hex') FROM posts t; SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY id),'UTF8')),'hex') FROM insight_social_exports t"
           }
           journal_hash() {
-            sql "SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM payload_migrations t"
+            sql "SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY id),'UTF8')),'hex') FROM payload_migrations t"
           }
           before="$(historical)"
           [[ "$(sql 'SELECT count(*) FROM payload_migrations')" == 17 ]]
