@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { SocialExport, SocialRequest } from './store'
 
 type Pool = PayloadRequest['payload']['db']['pool']
-type Client = Awaited<ReturnType<Pool['connect']>>
+type Client = Pick<Pool, 'query'>
 
 // Same lock identity as processBufferOutbox and legacy schedule/update/cancel.
 // No provider or media network IO inside this helper.
@@ -39,7 +39,7 @@ export async function assertNoManagedSocialIntent(query:Query,postId:number,loca
 }
 
 // Internal legacy API enqueue. Exact replay retains the historical row;
- // a new key cannot circumvent an already reserved scope. The check and insert
+// a new key cannot circumvent an already reserved scope. The check and insert
 // are in the same transaction as the common producer lock.
 export async function enqueueLegacySocialDraft(req:PayloadRequest, request:SocialRequest,
   idempotencyKey:string, fingerprint:string):Promise<SocialExport> {
