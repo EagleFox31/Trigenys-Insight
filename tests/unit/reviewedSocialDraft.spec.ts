@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
+import { qualifyAuthenticatedSocialEnvelope, verifySocialReservationProof } from '@/integrations/buffer/socialHandoff'
 import sharp from 'sharp'
 import type { PayloadRequest } from 'payload'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -84,6 +85,24 @@ it('qualifies the shared v2 envelope and refuses substituted evidence',()=>{
   "payloadSha256": "b3367818c53840d438b4289e9dcc255bed18648b741a0a585feab5a1de58d7ac"
 }
   const out=qualifyStudioSocialEnvelope(vector)
+  const key='fixture-social-reservation-key-only-123456'
+  const now=1760000000000
+  const claim={v:1,purpose:'reserve-blocked-social-intent',aud:'trigenys-insight',payloadSha256:vector.payloadSha256,
+    providerPayloadSha256:vector.providerPayloadSha256,issuedAt:now,expiresAt:now+120000}
+  const sign=(body:object,domain='studio-social-reservation-v1.')=>{
+    const encoded=Buffer.from(JSON.stringify(body)).toString('base64url')
+    return encoded+'.'+createHmac('sha256',key).update(domain+encoded).digest('hex')
+  }
+  const permit=sign(claim)
+  expect(qualifyAuthenticatedSocialEnvelope(vector,permit,key,now)).toMatchObject({approvalAuthenticated:true,
+    publicationAuthorized:false,providerCallAuthorized:false})
+  expect(()=>verifySocialReservationProof(permit,key,now+120000)).toThrow('social_reservation_proof_not_current')
+  expect(()=>verifySocialReservationProof(sign({...claim,expiresAt:now+120001}),key,now)).toThrow('social_reservation_proof_not_current')
+  expect(()=>verifySocialReservationProof(sign({...claim,aud:'wrong'}),key,now)).toThrow('invalid_social_reservation_proof')
+  expect(()=>verifySocialReservationProof(sign(claim,'studio-series-v1.'),key,now)).toThrow('invalid_social_reservation_proof')
+  expect(()=>verifySocialReservationProof(permit,undefined,now)).toThrow('social_reservation_signing_unavailable')
+  expect(()=>qualifyAuthenticatedSocialEnvelope(vector,sign({...claim,payloadSha256:'d'.repeat(64)}),key,now))
+    .toThrow('social_reservation_proof_mismatch')
   expect(out).toMatchObject({providerPayloadSha256:vector.providerPayloadSha256,
     reservation:{postId:42,locale:'fr',channelId:'fixture-channel',occurrenceKey:'campaign:initial',
       taskId:vector.taskId,approvalId:vector.approvalId,payloadSha256:vector.payloadSha256},
