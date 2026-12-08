@@ -19,6 +19,17 @@ const review = z.object({
   altText: z.string().min(1).max(2000),
   mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
 }).strict()
+const studioReview = review.omit({service:true}).extend({
+  contract:z.literal('insight-social-intent-review-v2'),
+  accountId:z.string().uuid(),
+  channel:z.enum(['linkedin','facebook','threads']),
+  documentHash:digest,
+}).strict()
+const envelope = z.object({
+  reviewBody:z.string().min(1).max(24000),
+  taskId:z.string().uuid(),approvalId:z.string().uuid(),contentVersionId:z.string().uuid(),
+  contentHash:digest,assetSetHash:digest,providerPayloadSha256:digest,payloadSha256:digest,
+}).strict()
 const MAX_BYTES = 3 * 1024 * 1024
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 function canonical(value: unknown): string {
@@ -30,6 +41,47 @@ function canonical(value: unknown): string {
     .map(([k,v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}'
 }
 const refuse = (code: string): never => { throw new EditorialError(409, code) }
+function providerDigest(r:z.output<typeof review>) {
+  return sha(canonical({algorithm:'insight-buffer-draft-v1-sha256',postId:r.postId,
+    locale:r.locale,mediaId:r.mediaId,imageSha256:r.imageSha256,
+    providerInput:draftInput(r.channelId,r.text,r.imageURL,r.service,r.altText)}))
+}
+
+/** Verify cross-runtime evidence consistency, not approval authenticity.
+ * No external caller, credential, reservation or provider operation.
+ */
+export function qualifyStudioSocialEnvelope(input:unknown) {
+  const result=envelope.safeParse(input)
+  if (!result.success) return refuse('invalid_social_review_envelope')
+  const {reviewBody,providerPayloadSha256,payloadSha256,...binding}=result.data
+  let body:unknown
+  try {body=JSON.parse(reviewBody)} catch {return refuse('invalid_social_review_envelope')}
+  const parsed=studioReview.safeParse(body)
+  if (!parsed.success || sha(reviewBody)!==binding.contentHash)
+    return refuse('social_review_content_mismatch')
+  const r=parsed.data
+  const draft={postId:r.postId,locale:r.locale,channelId:r.channelId,service:r.channel,
+    text:r.text,mediaId:r.mediaId,imageSha256:r.imageSha256,imageURL:r.imageURL,
+    altText:r.altText,mimeType:r.mimeType}
+  if (providerDigest(draft)!==providerPayloadSha256)
+    return refuse('social_review_provider_digest_mismatch')
+  const manifest={algorithm:'insight-social-intent-v2-sha256',postId:r.postId,locale:r.locale,
+    channelId:r.channelId,occurrenceKey:'campaign:initial',...binding,providerPayloadSha256,reviewedDocument:r}
+  if (sha(canonical(manifest))!==payloadSha256)
+    return refuse('social_review_intent_digest_mismatch')
+  return {draft,documentHash:r.documentHash,providerPayloadSha256,
+    reservation:{postId:r.postId,locale:r.locale,channelId:r.channelId,occurrenceKey:'campaign:initial',
+      taskId:binding.taskId,approvalId:binding.approvalId,payloadSha256},
+    approvalAuthenticated:false as const,publicationAuthorized:false as const,providerCallAuthorized:false as const}
+}
+
+export async function observeBoundSocialEnvelope(req:PayloadRequest,input:unknown) {
+  const qualified=qualifyStudioSocialEnvelope(input)
+  const observed=await observeReviewedDraft(req,qualified.draft)
+  if (observed.providerPayloadSha256!==qualified.providerPayloadSha256)
+    return refuse('social_review_provider_digest_mismatch')
+  return {...qualified,...observed}
+}
 
 /**
  * Internal observation, not an endpoint, approval verifier or publisher.
@@ -92,10 +144,7 @@ export async function observeReviewedDraft(req: PayloadRequest, input: unknown) 
     if (error instanceof EditorialError) throw error
     return refuse('reviewed_social_asset_format_changed')
   }
-  const providerInput = draftInput(r.channelId, r.text, asset.url, r.service, asset.alt)
-  const manifest = { algorithm:'insight-buffer-draft-v1-sha256', postId:r.postId,
-    locale:r.locale, mediaId:r.mediaId, imageSha256:r.imageSha256, providerInput }
-  return { algorithm:manifest.algorithm, providerPayloadSha256:sha(canonical(manifest)),
+  return { algorithm:'insight-buffer-draft-v1-sha256', providerPayloadSha256:providerDigest(r),
     imageSha256:r.imageSha256, byteSize:bytes.length, mediaId:r.mediaId,
     observedAt:new Date().toISOString(), mediaBytesObserved:true as const,
     publicRevisionVerified:false as const, publicationAuthorized:false as const,
