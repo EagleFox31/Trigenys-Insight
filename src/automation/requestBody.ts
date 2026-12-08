@@ -1,8 +1,7 @@
 import type { PayloadRequest } from 'payload'
 import { EditorialError } from './service'
 
-export async function readEditorialJSON(req: PayloadRequest): Promise<unknown> {
-  const maxBytes = 4400000
+export async function readEditorialJSON(req: PayloadRequest, maxBytes = 4400000): Promise<unknown> {
   if (Number(req.headers.get('content-length')) > maxBytes)
     throw new EditorialError(413, 'request_too_large')
   let text = ''
