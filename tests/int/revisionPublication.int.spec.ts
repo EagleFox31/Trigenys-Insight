@@ -1,3 +1,4 @@
+import { editorialOSEndpoint } from '@/endpoints/editorialOS'
 // @vitest-environment node
 import { createHmac, createHash, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
@@ -375,6 +376,39 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
         const rows=await payload.db.pool.query('SELECT state,attempts,remote_post_id FROM insight_social_exports WHERE post_id=$1',[postId])
         expect(rows.rows).toEqual([{state:'blocked',attempts:0,remote_post_id:null}])
         expect(fetcher.mock.calls.map(x=>x[1]?.method)).toEqual(['HEAD','GET','HEAD','GET'])
+        // Invoke the existing Payload REST handler with its actual parser,
+        // verifier and disposable database; media fetch remains simulated.
+        const call=(authorization:string,body:unknown)=>{
+          const request=new Request('https://insight.example/api/editorial-os',{
+            method:'POST',headers:{authorization,'content-type':'application/json'},
+            body:JSON.stringify(body)})
+          return editorialOSEndpoint.handler(Object.assign(Object.create(req),{
+            headers:request.headers,body:request.body,
+          }))
+        }
+        const body={operation:'reserve-blocked-social-intent',envelope}
+        vi.stubEnv('INSIGHT_SOCIAL_RESERVATION_ENABLED','false')
+        vi.stubEnv('INSIGHT_SOCIAL_RESERVATION_SECRET',key)
+        try {
+          expect((await call('StudioReservation '+permit,body)).status).toBe(503)
+          vi.stubEnv('INSIGHT_SOCIAL_RESERVATION_ENABLED','true')
+          vi.stubEnv('INSIGHT_SERIES_PERMIT_SECRET',key)
+          expect((await call('StudioReservation '+permit,body)).status).toBe(503)
+          vi.stubEnv('INSIGHT_SERIES_PERMIT_SECRET','different-series-fixture-key-123456')
+          expect((await call('StudioReservation '+permit+'x',body)).status).toBe(403)
+          expect((await call('StudioReservation '+permit,{operation:'publish-reviewed-revision',permit})).status).toBe(400)
+          expect((await call('StudioReservation '+permit,{...body,extra:'x'.repeat(33000)})).status).toBe(413)
+          vi.stubEnv('INSIGHT_STUDIO_INVENTORY_TOKEN_SHA256',hash('inventory-fixture'))
+          expect((await call('Bearer inventory-fixture',body)).status).toBe(400)
+          expect(fetcher).toHaveBeenCalledTimes(4)
+          const response=await call('StudioReservation '+permit,body)
+          expect(response.status).toBe(200)
+          expect(response.headers.get('cache-control')).toBe('no-store')
+          expect(await response.json()).toEqual({ok:true,...first})
+          expect(fetcher).toHaveBeenCalledTimes(6)
+          expect((await payload.db.pool.query('SELECT state,attempts,remote_post_id FROM insight_social_exports WHERE post_id=$1',[postId])).rows)
+            .toEqual([{state:'blocked',attempts:0,remote_post_id:null}])
+        }finally{vi.unstubAllEnvs()}
       }finally{find.mockRestore();vi.unstubAllGlobals()}
     })
     it('rolls back reservation and export if freshness fails before commit',async()=>{
