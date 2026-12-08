@@ -4,7 +4,7 @@ import sharp from 'sharp'
 import type { PayloadRequest } from 'payload'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BufferClient, draftInput } from '@/integrations/buffer/client'
-import { observeReviewedDraft } from '@/integrations/buffer/reviewedDraft'
+import { observeReviewedDraft, qualifyStudioSocialEnvelope } from '@/integrations/buffer/reviewedDraft'
 
 afterEach(()=>{ vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const url='https://insight.trigenys.com/media/fixture.png'
@@ -69,4 +69,33 @@ describe('review-only exact Buffer draft evidence',()=>{
     await expect(observeReviewedDraft(f.req,{...f.review,service:'threads',text:'é'.repeat(251)}))
       .rejects.toMatchObject({code:'social_threads_text_not_supported'})
   })
+})
+
+// Same independently calculated UTF-8 vector as Studio #185.
+it('qualifies the shared v2 envelope and refuses substituted evidence',()=>{
+  const vector={
+  "reviewBody": "{\"accountId\":\"11111111-1111-4111-8111-111111111111\",\"altText\":\"Bannière approuvée\",\"channel\":\"facebook\",\"channelId\":\"fixture-channel\",\"contract\":\"insight-social-intent-review-v2\",\"documentHash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"imageSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"imageURL\":\"https://insight.trigenys.com/media/fixture.png\",\"locale\":\"fr\",\"mediaId\":7,\"mimeType\":\"image/png\",\"postId\":42,\"text\":\"Épreuve — texte approuvé\\nhttps://insight.trigenys.com/fr/posts/fixture\"}",
+  "taskId": "22222222-2222-4222-8222-222222222222",
+  "approvalId": "33333333-3333-4333-8333-333333333333",
+  "contentVersionId": "44444444-4444-4444-8444-444444444444",
+  "assetSetHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "contentHash": "d5eafd8db2f866c3a1a43bcb25d1bf670349e857a9d92697ead8b78a00f75972",
+  "providerPayloadSha256": "ebd9b7b39c3bda865f4bd7a2e1cddf371d951ec6194ed22273c6cdba26e71094",
+  "payloadSha256": "b3367818c53840d438b4289e9dcc255bed18648b741a0a585feab5a1de58d7ac"
+}
+  const out=qualifyStudioSocialEnvelope(vector)
+  expect(out).toMatchObject({providerPayloadSha256:vector.providerPayloadSha256,
+    reservation:{postId:42,locale:'fr',channelId:'fixture-channel',occurrenceKey:'campaign:initial',
+      taskId:vector.taskId,approvalId:vector.approvalId,payloadSha256:vector.payloadSha256},
+    approvalAuthenticated:false,publicationAuthorized:false,providerCallAuthorized:false})
+  expect(()=>qualifyStudioSocialEnvelope({...vector,reviewBody:vector.reviewBody+' '}))
+    .toThrow('social_review_content_mismatch')
+  expect(()=>qualifyStudioSocialEnvelope({...vector,providerPayloadSha256:'d'.repeat(64)}))
+    .toThrow('social_review_provider_digest_mismatch')
+  expect(()=>qualifyStudioSocialEnvelope({...vector,approvalId:'55555555-5555-4555-8555-555555555555'}))
+    .toThrow('social_review_intent_digest_mismatch')
+  expect(()=>qualifyStudioSocialEnvelope({...vector,assetSetHash:'d'.repeat(64)}))
+    .toThrow('social_review_intent_digest_mismatch')
+  expect(()=>qualifyStudioSocialEnvelope({...vector,payloadSha256:'d'.repeat(64)}))
+    .toThrow('social_review_intent_digest_mismatch')
 })
