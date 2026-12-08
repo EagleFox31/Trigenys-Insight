@@ -45,3 +45,48 @@ jobs:
       - run: corepack enable && corepack prepare pnpm@10 --activate
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vitest run --config vitest.config.mts tests/int/revisionPublication.int.spec.ts
+
+      - name: Verify native PostgreSQL backup and isolated restore
+        shell: bash
+        env:
+          LAB_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          # Never use a connection string or an external database here. Both
+          # databases exist only inside this job's disposable service.
+          [[ "$LAB_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          src=insight_revision_lab
+          dst=insight_revision_restore_lab
+          dump="$RUNNER_TEMP/insight-revision-lab.dump"
+          trap 'rm -f "$dump"' EXIT
+          docker exec "$LAB_CONTAINER" pg_dump -U lab -d "$src" --format=custom --no-owner --no-acl > "$dump"
+          test -s "$dump"
+          docker exec "$LAB_CONTAINER" createdb -U lab "$dst"
+          docker exec -i "$LAB_CONTAINER" pg_restore -U lab -d "$dst" --exit-on-error --no-owner --no-acl < "$dump"
+          fingerprint() {
+            local database="$1"
+            docker exec -i "$LAB_CONTAINER" psql -X -U lab -d "$database" -v ON_ERROR_STOP=1 -At <<'SQL'
+          SELECT 'posts', count(*), encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text,E'\n' ORDER BY id),''),'UTF8')),'hex') FROM posts t
+          UNION ALL
+          SELECT 'exports',count(*),encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text,E'\n' ORDER BY id),''),'UTF8')),'hex') FROM insight_social_exports t
+          UNION ALL
+          SELECT 'claims',count(*),encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text,E'\n' ORDER BY claim_id),''),'UTF8')),'hex') FROM insight_social_intents t
+          UNION ALL
+          SELECT 'links',count(*),encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text,E'\n' ORDER BY claim_id),''),'UTF8')),'hex') FROM insight_social_intent_exports t
+          ORDER BY 1;
+          SELECT c.relname, con.conname, pg_get_constraintdef(con.oid)
+          FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid
+          JOIN pg_namespace n ON n.oid=c.relnamespace
+          WHERE n.nspname='public' AND c.relname IN ('posts','insight_social_exports','insight_social_intents','insight_social_intent_exports')
+          ORDER BY c.relname,con.conname;
+          SQL
+          }
+          before="$(fingerprint "$src")"
+          after="$(fingerprint "$dst")"
+          [[ "$before" == "$after" ]]
+          for relation in posts exports claims links; do
+            grep -Eq "^$relation\|[1-9][0-9]*\|" <<< "$after"
+          done
+          # Only counts and digests of synthetic fixtures; no dump artifact.
+          printf '%s\n' "$after" | grep -E '^(posts|exports|claims|links)\|[0-9]+\|[a-f0-9]{64}$'
+          printf 'Native PostgreSQL 17 dump/restore PASS (isolated synthetic lab, four row fingerprints and constraints equal).\n' >> "$GITHUB_STEP_SUMMARY"
