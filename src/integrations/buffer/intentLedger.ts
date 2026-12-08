@@ -95,9 +95,10 @@ const stagedReason = 'social_intent_awaiting_qualified_handoff'
  * activation. A future verified handoff must replace this placeholder via a
  * separately reviewed state machine. Historical overlap fails closed.
  */
-export async function bindBlockedSocialIntent(req: PayloadRequest, input: unknown) {
+export async function bindBlockedSocialIntent(req: PayloadRequest, input: unknown, checkCurrent:()=>void = ()=>{}) {
   const value = validateIntent(req, input)
   return withSocialProducerTransaction(req,true,async client=>{
+    checkCurrent()
     const claim = await reserveWith(client, value, true)
     const linked = await client.query(
       'SELECT export_id FROM insight_social_intent_exports WHERE claim_id=$1', [claim.claimId])
@@ -133,6 +134,7 @@ export async function bindBlockedSocialIntent(req: PayloadRequest, input: unknow
       await client.query('INSERT INTO insight_social_intent_exports (claim_id,export_id) VALUES ($1,$2)',
         [claim.claimId, exportId])
     }
+    checkCurrent()
     return { ...claim, exportId, exportState:'blocked' as const }
   })
 }
