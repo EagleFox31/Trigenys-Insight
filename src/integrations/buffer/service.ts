@@ -1,5 +1,5 @@
 import { selectNamedSocialChannel, adaptTrackedSource } from './channelSelection'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { PayloadRequest } from 'payload'
 import type { Post } from '@/payload-types'
 import { EditorialError } from '@/automation/errors'
