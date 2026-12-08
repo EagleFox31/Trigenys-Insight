@@ -1,0 +1,72 @@
+// @vitest-environment node
+import { createHash } from 'node:crypto'
+import sharp from 'sharp'
+import type { PayloadRequest } from 'payload'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BufferClient, draftInput } from '@/integrations/buffer/client'
+import { observeReviewedDraft } from '@/integrations/buffer/reviewedDraft'
+
+afterEach(()=>{ vi.unstubAllGlobals(); vi.restoreAllMocks() })
+const url='https://insight.trigenys.com/media/fixture.png'
+const sha=(b:Buffer)=>createHash('sha256').update(b).digest('hex')
+async function fixture() {
+  const bytes=await sharp({create:{width:1080,height:1350,channels:3,background:'red'}}).png().toBuffer()
+  const media={id:7,filename:'fixture.png',url,alt:'Reviewed banner',mimeType:'image/png',
+    width:1080,height:1350,filesize:bytes.length}
+  const req={payload:{findByID:vi.fn(async()=>media)}} as unknown as PayloadRequest
+  const review={postId:42,locale:'fr',channelId:'fixture-channel',service:'facebook',text:'Approved text',
+    mediaId:7,imageSha256:sha(bytes),imageURL:url,altText:media.alt,mimeType:media.mimeType}
+  const serve=(body:Buffer=bytes,status=200,declared=body.length)=>{
+    const fetcher=vi.fn(async (_url:string|URL|Request,init?:RequestInit)=>{
+      expect(String(_url)).toBe(url)
+      expect(init?.redirect).toBe('manual')
+      return new Response(init?.method==='HEAD'?null:new Uint8Array(body),{
+        status:init?.method==='HEAD'?200:status,headers:{
+          'content-type':'image/png','content-length':String(init?.method==='HEAD'?media.filesize:declared)}})
+    })
+    vi.stubGlobal('fetch',fetcher)
+    return fetcher
+  }
+  return {bytes,media,req,review,serve}
+}
+describe('review-only exact Buffer draft evidence',()=>{
+  it('hashes actual bytes and the same provider payload as the existing client, no publication',async()=>{
+    const f=await fixture(); const observed=f.serve()
+    const a=await observeReviewedDraft(f.req,f.review)
+    expect(a).toMatchObject({imageSha256:f.review.imageSha256,byteSize:f.bytes.length,
+      mediaBytesObserved:true,publicationAuthorized:false,providerCallAuthorized:false})
+    expect(observed.mock.calls.map(x=>x[1]?.method)).toEqual(['HEAD','GET'])
+    const fake=vi.fn(async (_url:string|URL|Request,init?:RequestInit)=>{
+      expect(JSON.parse(String(init?.body)).variables.input).toEqual(draftInput(
+        f.review.channelId,f.review.text,url,'facebook',f.review.altText))
+      return Response.json({data:{createPost:{__typename:'PostActionSuccess',post:{id:'fixture',text:f.review.text,status:'draft',channelId:f.review.channelId}}}})
+    })
+    await new BufferClient('fixture-key',fake).createDraft(f.review.channelId,f.review.text,url,'facebook',f.review.altText)
+    expect(fake).toHaveBeenCalledTimes(1)
+    const b=await observeReviewedDraft(f.req,{...f.review,text:'Different text'})
+    expect(b.providerPayloadSha256).not.toBe(a.providerPayloadSha256)
+  })
+  it('rejects same-size changed bytes, redirects and oversized responses',async()=>{
+    const f=await fixture()
+    const changed=Buffer.from(f.bytes); changed[changed.length-1]^=1
+    f.serve(changed)
+    await expect(observeReviewedDraft(f.req,f.review)).rejects.toMatchObject({code:'reviewed_social_asset_bytes_changed'})
+    f.serve(f.bytes,307)
+    await expect(observeReviewedDraft(f.req,f.review)).rejects.toMatchObject({code:'reviewed_social_asset_unavailable'})
+    f.serve(f.bytes,200,4*1024*1024)
+    await expect(observeReviewedDraft(f.req,f.review)).rejects.toMatchObject({code:'reviewed_social_asset_size_invalid'})
+  })
+  it('refuses substituted URLs/alt, invalid image even with matching digest, and oversized Threads copy',async()=>{
+    const f=await fixture(); const observed=f.serve()
+    await expect(observeReviewedDraft(f.req,{...f.review,imageURL:'https://elsewhere.invalid/file.png'}))
+      .rejects.toMatchObject({code:'reviewed_social_asset_metadata_changed'})
+    expect(observed.mock.calls.map(x=>x[1]?.method)).toEqual(['HEAD'])
+    await expect(observeReviewedDraft(f.req,{...f.review,altText:'Changed'}))
+      .rejects.toMatchObject({code:'reviewed_social_asset_metadata_changed'})
+    const bad=Buffer.alloc(f.bytes.length,0); f.serve(bad)
+    await expect(observeReviewedDraft(f.req,{...f.review,imageSha256:sha(bad)}))
+      .rejects.toMatchObject({code:'reviewed_social_asset_format_changed'})
+    await expect(observeReviewedDraft(f.req,{...f.review,service:'threads',text:'é'.repeat(251)}))
+      .rejects.toMatchObject({code:'social_threads_text_not_supported'})
+  })
+})
