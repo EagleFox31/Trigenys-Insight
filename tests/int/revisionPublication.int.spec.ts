@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
+import { reserveSocialIntent } from '@/integrations/buffer/intentLedger'
+import { intentLedgerDDL, intentLedgerRollbackDDL } from '@/migrations/20261208_090000_social_intents'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -150,4 +152,74 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
       expect(refreshCommittedPublication).toHaveBeenCalledTimes(2)
     } finally { vi.unstubAllEnvs() }
   })
+
+  describe('durable social intent reservations (no provider calls)', () => {
+    beforeAll(async () => { await payload.db.pool.query(intentLedgerDDL) })
+    const approved = (postId: number) => ({
+      postId, locale: 'fr' as const, channelId: 'fixture-channel',
+      occurrenceKey: 'campaign:lab:initial',
+      taskId: randomUUID(), approvalId: randomUUID(), payloadSha256: 'a'.repeat(64),
+    })
+    it('concurrent identical reservations produce exactly one durable receipt', async () => {
+      const postId = await seed()
+      const input = approved(postId)
+      const receipts = await Promise.all(Array.from({ length: 12 }, async () =>
+        reserveSocialIntent(await createLocalReq({}, payload), input)))
+      expect(new Set(receipts.map(r => r.claimId)).size).toBe(1)
+      expect(receipts.every(r => r.state === 'reserved' && !r.publicationAuthorized && !r.providerCallAuthorized)).toBe(true)
+      const count = await payload.db.pool.query('SELECT count(*)::int AS n FROM insight_social_intents WHERE post_id=$1', [postId])
+      expect(count.rows[0].n).toBe(1)
+      expect(await reserveSocialIntent(await createLocalReq({}, payload), input)).toEqual(receipts[0])
+    })
+    it('conflicting concurrent payloads cannot replace the winning claim', async () => {
+      const postId = await seed()
+      const input = approved(postId)
+      const req = await createLocalReq({}, payload)
+      const outcomes = await Promise.allSettled([
+        reserveSocialIntent(req, input),
+        reserveSocialIntent(req, { ...input, payloadSha256: 'b'.repeat(64) }),
+      ])
+      expect(outcomes.filter(x => x.status === 'fulfilled')).toHaveLength(1)
+      expect(outcomes.filter(x => x.status === 'rejected')).toHaveLength(1)
+      const winner = outcomes.find(x => x.status === 'fulfilled')
+      const loser = outcomes.find(x => x.status === 'rejected')
+      expect(loser).toMatchObject({ reason: { code: 'social_intent_conflict' } })
+      if (winner?.status !== 'fulfilled') throw Error('missing winner')
+      await expect(reserveSocialIntent(req, { ...input, payloadSha256: winner.value.payloadSha256, approvalId: randomUUID() }))
+        .rejects.toMatchObject({ code: 'social_intent_conflict' })
+      await expect(reserveSocialIntent(req, { ...input, payloadSha256: winner.value.payloadSha256, taskId: randomUUID() }))
+        .rejects.toMatchObject({ code: 'social_intent_conflict' })
+      expect(await reserveSocialIntent(req, { ...input, payloadSha256: winner.value.payloadSha256 })).toEqual(winner.value)
+    })
+    it('separates reviewed occurrences, locales and exact channel identities', async () => {
+      const input = approved(await seed())
+      const req = await createLocalReq({}, payload)
+      const receipts = await Promise.all([input, { ...input, locale: 'en' },
+        { ...input, channelId: 'other-channel' }, { ...input, occurrenceKey: 'campaign:lab:followup' }]
+        .map(row => reserveSocialIntent(req, row)))
+      expect(new Set(receipts.map(r => r.claimId)).size).toBe(4)
+      await expect(reserveSocialIntent(req, { ...input, occurrenceKey: '' })).rejects.toMatchObject({ code: 'invalid_social_intent' })
+      await expect(reserveSocialIntent(req, { ...input, extra: true })).rejects.toMatchObject({ code: 'invalid_social_intent' })
+      await expect(reserveSocialIntent({ ...req, transactionID: 'fixture-transaction' } as PayloadRequest, input))
+        .rejects.toMatchObject({ code: 'unexpected_social_intent_transaction' })
+    })
+    it('retains the claim and refuses destructive rollback after source removal', async () => {
+      const postId = await seed()
+      const req = await createLocalReq({}, payload)
+      const input = approved(postId)
+      const first = await reserveSocialIntent(req, input)
+      await payload.delete({ collection: 'posts', id: postId })
+      expect(await reserveSocialIntent(req, input)).toEqual(first)
+      const client = await payload.db.pool.connect()
+      try {
+        await client.query('BEGIN')
+        await expect(client.query(intentLedgerRollbackDDL)).rejects.toThrow('Refusing to erase retained social publication intent claims')
+      } finally {
+        await client.query('ROLLBACK')
+        client.release()
+      }
+      expect(await reserveSocialIntent(req, input)).toEqual(first)
+    })
+  })
+
 })
