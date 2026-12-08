@@ -4,6 +4,11 @@ on:
     branches: [main]
     paths:
       - 'src/automation/revision*.ts'
+      - 'src/integrations/buffer/**'
+      - 'src/endpoints/editorialOS.ts'
+      - 'src/automation/requestBody.ts'
+      - 'src/migrations/20261208_090000_social_intents.ts'
+      - 'src/migrations/index.ts'
       - 'tests/int/revisionPublication.int.spec.ts'
       - '.github/workflows/revision-publication-lab.yml'
       - 'package.json'
