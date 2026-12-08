@@ -14,15 +14,21 @@ export const intentLedgerDDL = `
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (post_id, locale, channel_id, occurrence_key)
   );
+  CREATE TABLE insight_social_intent_exports (
+    claim_id uuid PRIMARY KEY REFERENCES insight_social_intents(claim_id) ON DELETE RESTRICT,
+    export_id uuid NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
 `
 
 export const intentLedgerRollbackDDL = `
-  LOCK TABLE insight_social_intents IN ACCESS EXCLUSIVE MODE;
+  LOCK TABLE insight_social_intents, insight_social_intent_exports IN ACCESS EXCLUSIVE MODE;
   DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM insight_social_intents) THEN
       RAISE EXCEPTION 'Refusing to erase retained social publication intent claims';
     END IF;
   END $$;
+  DROP TABLE insight_social_intent_exports;
   DROP TABLE insight_social_intents;
 `
 
