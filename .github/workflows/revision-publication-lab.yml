@@ -90,3 +90,88 @@ jobs:
           # Only counts and digests of synthetic fixtures; no dump artifact.
           printf '%s\n' "$after" | grep -E '^(posts|exports|claims|links)\|[0-9]+\|[a-f0-9]{64}$'
           printf 'Native PostgreSQL 17 dump/restore PASS (isolated synthetic lab, four row fingerprints and constraints equal).\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Qualify real Payload migration CLI on historical journal fixture
+        shell: bash
+        env:
+          LAB_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          [[ "$LAB_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          database=insight_payload_migrate_lab
+          docker exec "$LAB_CONTAINER" createdb -U lab "$database"
+          # Synthetic minimal pre-migration schema, never a production dump.
+          # Historical data migrations cannot safely be replayed. The fixture
+          # represents their observed applied journal, not a real migration receipt.
+          docker exec -i "$LAB_CONTAINER" psql -X -U lab -d "$database" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE payload_migrations (
+            id serial PRIMARY KEY NOT NULL, name varchar, batch numeric,
+            updated_at timestamptz(3) DEFAULT now() NOT NULL,
+            created_at timestamptz(3) DEFAULT now() NOT NULL
+          );
+          INSERT INTO payload_migrations(name,batch) VALUES
+          ('20260909_073929',1),
+          ('20260909_075327',2),
+          ('20260909_075411',2),
+          ('20260910_202858_add_media_prefix',3),
+          ('20261011_232139_add_post_answer_fields',4),
+          ('20261011_232733_add_author_public_profile',4),
+          ('20261014_121500_add_mcp_oauth',5),
+          ('20261015_161000_repair_article_translations',6),
+          ('20261015_162000_archive_ecommerce_duplicate',7),
+          ('20261015_224500_add_buffer_outbox',8),
+          ('20261016_000500_refresh_linkedin_drafts',9),
+          ('20261016_062000_add_linkedin_hashtags',10),
+          ('20261016_185500_recreate_agenstudio_drafts',11),
+          ('20261016_230000_bind_agenstudio_linkedin_channel',12),
+          ('20261029_104000_enable_post_trash',13),
+          ('20261030_093000_retire_categories',14),
+          ('20261101_160000_article_views',15);
+          CREATE TABLE posts(id serial PRIMARY KEY, deleted_at timestamptz(3), slug text NOT NULL);
+          CREATE INDEX posts_deleted_at_idx ON posts(deleted_at);
+          INSERT INTO posts(slug) VALUES ('synthetic-historical-article');
+          CREATE TABLE insight_social_exports (
+            id uuid PRIMARY KEY, post_id integer NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            idempotency_key varchar(200) NOT NULL UNIQUE, body_hash varchar(64) NOT NULL,
+            state varchar(30) NOT NULL, request jsonb NOT NULL, remote_post_id text UNIQUE,
+            remote_status text, last_error text, attempts integer NOT NULL DEFAULT 0,
+            updated_at timestamptz NOT NULL DEFAULT date_trunc('milliseconds', now()),
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          INSERT INTO insight_social_exports(id,post_id,idempotency_key,body_hash,state,request,remote_post_id,remote_status)
+            VALUES ('12345678-1234-4234-8234-123456789012',1,'lab-historical-export',repeat('a',64),'scheduled','{"postId":1,"locale":"fr"}','lab-remote','scheduled');
+          SQL
+          sql() {
+            docker exec "$LAB_CONTAINER" psql -X -U lab -d "$database" -v ON_ERROR_STOP=1 -At -c "$1"
+          }
+          historical() {
+            sql "SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM payload_migrations t WHERE id <= 17; SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM posts t; SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM insight_social_exports t"
+          }
+          journal_hash() {
+            sql "SELECT encode(sha256(convert_to(string_agg(to_jsonb(t)::text ORDER BY id),'UTF8')),'hex') FROM payload_migrations t"
+          }
+          before="$(historical)"
+          [[ "$(sql 'SELECT count(*) FROM payload_migrations')" == 17 ]]
+          # Existing production config and CLI, fixed loopback DB, fresh
+          # environment, synthetic secret, no deploy or provider credentials.
+          lab_url="postgresql://lab:lab@127.0.0.1:5432/$database"
+          run_migrator() {
+            env -i PATH="$PATH" HOME="$HOME" CI=true NODE_ENV=production \
+              NEXT_TELEMETRY_DISABLED=1 PAYLOAD_SECRET=isolated-payload-migration-lab-not-a-production-secret \
+              NEXT_PUBLIC_SERVER_URL=http://127.0.0.1:3000 \
+              DATABASE_URL="$lab_url" DATABASE_URL_UNPOOLED="$lab_url" \
+              pnpm run db:migrate
+          }
+          run_migrator
+          [[ "$(historical)" == "$before" ]]
+          [[ "$(sql 'SELECT count(*) FROM payload_migrations')" == 19 ]]
+          expected=$'20261206_150000_revision_pins|16\n20261208_090000_social_intents|16'
+          [[ "$(sql 'SELECT name,batch FROM payload_migrations WHERE id > 17 ORDER BY id')" == "$expected" ]]
+          [[ "$(sql "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('insight_revision_pins','insight_social_intents','insight_social_intent_exports')")" == 3 ]]
+          [[ "$(sql 'SELECT (SELECT count(*) FROM insight_revision_pins)+(SELECT count(*) FROM insight_social_intents)+(SELECT count(*) FROM insight_social_intent_exports)')" == 0 ]]
+          journal="$(journal_hash)"
+          run_migrator
+          [[ "$(historical)" == "$before" ]]
+          [[ "$(sql 'SELECT count(*) FROM payload_migrations')" == 19 ]]
+          [[ "$(journal_hash)" == "$journal" ]]
+          printf 'Payload CLI PASS: only two pending migrations recorded, historical data unchanged, repeat no-op. Synthetic baseline only.\n' >> "$GITHUB_STEP_SUMMARY"
