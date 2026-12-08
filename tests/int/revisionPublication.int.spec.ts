@@ -8,6 +8,7 @@ import { acceptBlockedSocialHandoff } from '@/integrations/buffer/socialHandoff'
 import { draftInput } from '@/integrations/buffer/client'
 import { enqueueLegacySocialDraft } from '@/integrations/buffer/producerFence'
 import { reserveSocialIntent, bindBlockedSocialIntent } from '@/integrations/buffer/intentLedger'
+import { migrations } from '@/migrations/index'
 import { intentLedgerDDL, intentLedgerRollbackDDL } from '@/migrations/20261208_090000_social_intents'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
@@ -158,6 +159,27 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
       expect(await publishReviewedRevision(req, sign(grant))).toMatchObject({ status: 'PUBLISHED', changed: false })
       expect(refreshCommittedPublication).toHaveBeenCalledTimes(2)
     } finally { vi.unstubAllEnvs() }
+  })
+
+  it('reconciles the observed historical journal without replaying historical data migrations',()=>{
+    // Names observed in the production READ ONLY transaction on 2026-12-08.
+    // No production connection, journal mutation or simulated migration success.
+    const applied=[
+      '20260909_073929','20260909_075327','20260909_075411','20260910_202858_add_media_prefix',
+      '20261011_232139_add_post_answer_fields','20261011_232733_add_author_public_profile',
+      '20261014_121500_add_mcp_oauth','20261015_161000_repair_article_translations',
+      '20261015_162000_archive_ecommerce_duplicate','20261015_224500_add_buffer_outbox',
+      '20261016_000500_refresh_linkedin_drafts','20261016_062000_add_linkedin_hashtags',
+      '20261016_185500_recreate_agenstudio_drafts','20261016_230000_bind_agenstudio_linkedin_channel',
+      '20261029_104000_enable_post_trash','20261030_093000_retire_categories','20261101_160000_article_views',
+    ]
+    const registered=migrations.map(m=>m.name)
+    expect(new Set(registered).size).toBe(registered.length)
+    expect(registered.slice(0,applied.length)).toEqual(applied)
+    expect(registered.filter(name=>!applied.includes(name))).toEqual([
+      '20261206_150000_revision_pins','20261208_090000_social_intents',
+    ])
+    // This proves registry continuity, not execution of Payload's migrator.
   })
 
   describe('durable social intent reservations (no provider calls)', () => {
