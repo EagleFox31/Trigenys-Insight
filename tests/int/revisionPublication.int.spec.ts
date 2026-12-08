@@ -1,6 +1,8 @@
 import { editorialOSEndpoint } from '@/endpoints/editorialOS'
 // @vitest-environment node
 import { createHmac, createHash, randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import sharp from 'sharp'
 import { acceptBlockedSocialHandoff } from '@/integrations/buffer/socialHandoff'
 import { draftInput } from '@/integrations/buffer/client'
@@ -160,7 +162,6 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
 
   describe('durable social intent reservations (no provider calls)', () => {
     beforeAll(async () => {
-      await payload.db.pool.query(intentLedgerDDL)
       // DDL reproduced from historical 20261015_224500 migration, minus its
       // bootstrap seed and secondary indexes. No actual provider or scheduler.
       await payload.db.pool.query(`CREATE TABLE insight_social_exports (
@@ -170,6 +171,35 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
         last_error text, attempts integer NOT NULL DEFAULT 0,
         updated_at timestamptz NOT NULL DEFAULT date_trunc('milliseconds', now()), created_at timestamptz NOT NULL DEFAULT now()
       )`)
+      // Run the exact candidate DDL over a populated historical outbox.
+      // Compare all columns, not just row count. No production data.
+      const postId=await seed()
+      const historicalId=randomUUID()
+      await payload.db.pool.query(
+        `INSERT INTO insight_social_exports(id,post_id,idempotency_key,body_hash,state,request,remote_post_id,remote_status,attempts)
+          VALUES ($1,$2,$3,$4,'scheduled',$5::jsonb,$6,'scheduled',2)`,
+        [historicalId,postId,'migration-fixture:'+historicalId,'f'.repeat(64),JSON.stringify({postId,locale:'fr',channelId:'historic-fixture'}),'remote-fixture:'+historicalId])
+      const before=(await payload.db.pool.query('SELECT * FROM insight_social_exports ORDER BY id')).rows
+      const client=await payload.db.pool.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query(intentLedgerDDL)
+        await client.query('COMMIT')
+        expect((await client.query('SELECT * FROM insight_social_exports ORDER BY id')).rows).toEqual(before)
+        expect((await client.query('SELECT count(*)::int AS n FROM insight_social_intents')).rows[0].n).toBe(0)
+        expect((await client.query('SELECT count(*)::int AS n FROM insight_social_intent_exports')).rows[0].n).toBe(0)
+        await client.query('BEGIN')
+        await client.query(intentLedgerRollbackDDL)
+        await client.query('COMMIT')
+        expect((await client.query("SELECT to_regclass('insight_social_intents') AS claims, to_regclass('insight_social_intent_exports') AS links")).rows[0])
+          .toEqual({claims:null,links:null})
+        expect((await client.query('SELECT * FROM insight_social_exports ORDER BY id')).rows).toEqual(before)
+        await client.query('BEGIN')
+        await client.query(intentLedgerDDL)
+        await client.query('COMMIT')
+        expect((await client.query('SELECT * FROM insight_social_exports ORDER BY id')).rows).toEqual(before)
+      }catch(error){await client.query('ROLLBACK');throw error}
+      finally{client.release()}
     })
     const approved = (postId: number) => ({
       postId, locale: 'fr' as const, channelId: 'fixture-channel',
@@ -364,6 +394,7 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
         return new Response(init?.method==='HEAD'?null:new Uint8Array(bytes),
           {headers:{'content-type':media.mimeType,'content-length':String(bytes.length)}})
       })
+      const networkFetch=globalThis.fetch.bind(globalThis)
       vi.stubGlobal('fetch',fetcher)
       try {
         await expect(acceptBlockedSocialHandoff(req,envelope,permit,'wrong-key-fixture-12345678901234567890'))
@@ -406,6 +437,50 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
           expect(response.headers.get('cache-control')).toBe('no-store')
           expect(await response.json()).toEqual({ok:true,...first})
           expect(fetcher).toHaveBeenCalledTimes(6)
+          // Real TCP loopback, existing REST handler and disposable PostgreSQL.
+          // Never forward to the real host, never use production credentials.
+          const server=createServer(async(incoming,outgoing)=>{
+            try{
+              if(incoming.method!=='POST'||incoming.url!=='/api/editorial-os'){
+                outgoing.writeHead(404).end();return
+              }
+              const chunks:Buffer[]=[]
+              let count=0
+              for await(const part of incoming){
+                const chunk=Buffer.from(part)
+                count+=chunk.length
+                if(count>32768){outgoing.writeHead(413).end();return}
+                chunks.push(chunk)
+              }
+              const response=await call(String(incoming.headers.authorization??''),JSON.parse(Buffer.concat(chunks).toString('utf8')))
+              outgoing.writeHead(response.status,Object.fromEntries(response.headers.entries()))
+              outgoing.end(await response.text())
+            }catch{outgoing.writeHead(500).end()}
+          })
+          await new Promise<void>((resolve,reject)=>{
+            server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve())
+          })
+          try{
+            const port=(server.address() as AddressInfo).port
+            const endpoint='http://127.0.0.1:'+port+'/api/editorial-os'
+            const request=()=>networkFetch(endpoint,{method:'POST',redirect:'error',
+              signal:AbortSignal.timeout(15000),headers:{authorization:'StudioReservation '+permit,'content-type':'application/json'},
+              body:JSON.stringify(body)})
+            const result=await request()
+            expect(result.status).toBe(200)
+            expect(await result.json()).toEqual({ok:true,...first})
+            // Simulate caller discarding the committed response, then explicitly
+            // reconcile the same signed intent; no automatic retry mechanism.
+            const lost=await request()
+            expect(lost.status).toBe(200)
+            await lost.body?.cancel()
+            const reconciled=await request()
+            expect(await reconciled.json()).toEqual({ok:true,...first})
+            expect(fetcher.mock.calls.map(x=>x[1]?.method)).toEqual(Array.from({length:6},()=>['HEAD','GET']).flat())
+          }finally{
+            server.closeAllConnections()
+            await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()))
+          }
           expect((await payload.db.pool.query('SELECT state,attempts,remote_post_id FROM insight_social_exports WHERE post_id=$1',[postId])).rows)
             .toEqual([{state:'blocked',attempts:0,remote_post_id:null}])
         }finally{vi.unstubAllEnvs()}
