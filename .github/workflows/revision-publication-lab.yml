@@ -7,6 +7,8 @@ on:
       - 'src/integrations/buffer/**'
       - 'src/endpoints/editorialOS.ts'
       - 'src/automation/requestBody.ts'
+      - 'src/migrations/20261029_104000_enable_post_trash.ts'
+      - 'src/migrations/20261206_150000_revision_pins.ts'
       - 'src/migrations/20261208_090000_social_intents.ts'
       - 'src/migrations/index.ts'
       - 'tests/int/revisionPublication.int.spec.ts'
@@ -21,7 +23,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:17-alpine
         env:
           POSTGRES_DB: insight_revision_lab
           POSTGRES_USER: lab
