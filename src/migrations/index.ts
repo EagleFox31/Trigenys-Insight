@@ -18,6 +18,8 @@ import * as migration_20261101_160000_article_views from './20261101_160000_arti
 
 import * as migration_20261206_150000_revision_pins from './20261206_150000_revision_pins'
 
+import * as migration_20261208_090000_social_intents from './20261208_090000_social_intents'
+
 export const migrations = [
   // Keep migrations in chronological order.
   {
@@ -72,5 +74,10 @@ export const migrations = [
     up: migration_20261206_150000_revision_pins.up,
     down: migration_20261206_150000_revision_pins.down,
     name: '20261206_150000_revision_pins',
+  },
+  {
+    up: migration_20261208_090000_social_intents.up,
+    down: migration_20261208_090000_social_intents.down,
+    name: '20261208_090000_social_intents',
   },
 ]
