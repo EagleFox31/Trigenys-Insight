@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PayloadRequest } from 'payload'
 import { z } from 'zod'
 import { EditorialError } from '@/automation/errors'
+import { withSocialProducerTransaction } from './producerFence'
 
 const intent = z.object({
   postId: z.number().int().positive().max(2147483647),
@@ -47,7 +48,7 @@ function receipt(row: IntentRow, approved: z.output<typeof intent>) {
  * occurrence key and payload digest from actual reviewed immutable evidence.
  * Do not use a caller-generated nonce as the occurrence key.
  *
- * A standalone INSERT commits the unique claim before any replay is read.
+ * The common producer transaction locks before inserting or reading a claim.
  * No update, expiry, lease takeover, cascade deletion, or provider call.
  * Replays use the same receipt, not a second reservation.
  */
@@ -69,8 +70,8 @@ async function reserveWith(query: IntentQuery, value: z.output<typeof intent>, l
       ON CONFLICT (post_id, locale, channel_id, occurrence_key) DO NOTHING`,
     [randomUUID(), ...key, value.taskId, value.approvalId, value.payloadSha256],
   )
-  // Separate statement: under READ COMMITTED, a concurrently committed
-  // unique-key winner is visible here. Uncertain transport errors propagate;
+  // Separate statement reads the durable winner in the producer transaction.
+  // Uncertain transport errors propagate;
   // no provider work and no alternative claim key are attempted.
   const stored = await query.query(
     `SELECT claim_id, post_id, locale, channel_id, occurrence_key, task_id,
@@ -83,7 +84,8 @@ async function reserveWith(query: IntentQuery, value: z.output<typeof intent>, l
 
 
 export async function reserveSocialIntent(req: PayloadRequest, input: unknown) {
-  return reserveWith(req.payload.db.pool, validateIntent(req, input), false)
+  const value=validateIntent(req,input)
+  return withSocialProducerTransaction(req,true,client=>reserveWith(client,value,true))
 }
 
 const stagedReason = 'social_intent_awaiting_qualified_handoff'
@@ -95,9 +97,7 @@ const stagedReason = 'social_intent_awaiting_qualified_handoff'
  */
 export async function bindBlockedSocialIntent(req: PayloadRequest, input: unknown) {
   const value = validateIntent(req, input)
-  const client = await req.payload.db.pool.connect()
-  try {
-    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+  return withSocialProducerTransaction(req,true,async client=>{
     const claim = await reserveWith(client, value, true)
     const linked = await client.query(
       'SELECT export_id FROM insight_social_intent_exports WHERE claim_id=$1', [claim.claimId])
@@ -133,10 +133,6 @@ export async function bindBlockedSocialIntent(req: PayloadRequest, input: unknow
       await client.query('INSERT INTO insight_social_intent_exports (claim_id,export_id) VALUES ($1,$2)',
         [claim.claimId, exportId])
     }
-    await client.query('COMMIT')
     return { ...claim, exportId, exportState:'blocked' as const }
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally { client.release() }
+  })
 }
