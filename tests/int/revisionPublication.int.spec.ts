@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHmac, createHash, randomUUID } from 'node:crypto'
+import sharp from 'sharp'
+import { acceptBlockedSocialHandoff } from '@/integrations/buffer/socialHandoff'
+import { draftInput } from '@/integrations/buffer/client'
 import { enqueueLegacySocialDraft } from '@/integrations/buffer/producerFence'
 import { reserveSocialIntent, bindBlockedSocialIntent } from '@/integrations/buffer/intentLedger'
 import { intentLedgerDDL, intentLedgerRollbackDDL } from '@/migrations/20261208_090000_social_intents'
@@ -313,6 +316,76 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
           'legacy:'+randomUUID(),'c'.repeat(64))).rejects.toMatchObject({code:'buffer_worker_busy_retry'})
         expect((await lock.query('SELECT id FROM insight_social_exports WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
       }finally{await lock.query('ROLLBACK');lock.release()}
+    })
+
+    it('authenticates a reviewed public article and exact media, then binds only a blocked export',async()=>{
+      const postId=await seed()
+      const req=await createLocalReq({},payload)
+      const draft=await readRevisionManifest(req,{postId,version:'latest'})
+      await transaction(tx=>publishDocumentInTransaction(tx,{postId,expectedDocumentHash:draft.documentHash}).then(()=>{}))
+      const published=await readRevisionManifest(req,{postId,version:'published'})
+      const bytes=await sharp({create:{width:1080,height:1350,channels:3,background:'red'}}).png().toBuffer()
+      const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex')
+      const canonical=(value:unknown):string=>{
+        if(value===null||typeof value!=='object')return JSON.stringify(value)??'null'
+        if(Array.isArray(value))return '['+value.map(canonical).join(',')+']'
+        return '{'+Object.entries(value as Record<string,unknown>).sort(([a],[b])=>a<b?-1:a>b?1:0)
+          .map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}'
+      }
+      const media={id:7,filename:'fixture.png',url:'https://insight.trigenys.com/media/fixture.png',
+        alt:'Fixture banner',mimeType:'image/png',width:1080,height:1350,filesize:bytes.length}
+      const reviewedDocument={contract:'insight-social-intent-review-v2',postId,locale:'fr',accountId:randomUUID(),
+        channelId:'fixture-channel',channel:'linkedin',documentHash:published.documentHash,text:'Approved fixture text',
+        mediaId:media.id,imageSha256:hash(bytes),imageURL:media.url,altText:media.alt,mimeType:media.mimeType}
+      const reviewBody=JSON.stringify(reviewedDocument)
+      const binding={taskId:randomUUID(),approvalId:randomUUID(),contentVersionId:randomUUID(),
+        contentHash:hash(reviewBody),assetSetHash:hash('[]')}
+      const providerPayloadSha256=hash(canonical({algorithm:'insight-buffer-draft-v1-sha256',postId,locale:'fr',
+        mediaId:media.id,imageSha256:reviewedDocument.imageSha256,
+        providerInput:draftInput(reviewedDocument.channelId,reviewedDocument.text,media.url,'linkedin',media.alt)}))
+      const payloadSha256=hash(canonical({algorithm:'insight-social-intent-v2-sha256',postId,locale:'fr',
+        channelId:reviewedDocument.channelId,occurrenceKey:'campaign:initial',...binding,providerPayloadSha256,reviewedDocument}))
+      const envelope={reviewBody,...binding,providerPayloadSha256,payloadSha256}
+      const key='isolated-social-reservation-lab-key-123456'
+      const now=Date.now()
+      const claim={v:1,purpose:'reserve-blocked-social-intent',aud:'trigenys-insight',
+        payloadSha256,providerPayloadSha256,issuedAt:now,expiresAt:now+120000}
+      const encoded=Buffer.from(JSON.stringify(claim)).toString('base64url')
+      const permit=encoded+'.'+createHmac('sha256',key).update('studio-social-reservation-v1.'+encoded).digest('hex')
+      const original=payload.findByID.bind(payload)
+      const find=vi.spyOn(payload,'findByID')
+      find.mockImplementation((async(args:Parameters<typeof payload.findByID>[0])=>{
+        if(args.collection==='media')return media
+        return original(args)
+      }) as typeof payload.findByID)
+      const fetcher=vi.fn(async(url:string|URL|Request,init?:RequestInit)=>{
+        expect(String(url)).toBe(media.url)
+        return new Response(init?.method==='HEAD'?null:new Uint8Array(bytes),
+          {headers:{'content-type':media.mimeType,'content-length':String(bytes.length)}})
+      })
+      vi.stubGlobal('fetch',fetcher)
+      try {
+        await expect(acceptBlockedSocialHandoff(req,envelope,permit,'wrong-key-fixture-12345678901234567890'))
+          .rejects.toMatchObject({code:'invalid_social_reservation_proof'})
+        expect(fetcher).not.toHaveBeenCalled()
+        const first=await acceptBlockedSocialHandoff(req,envelope,permit,key)
+        expect(first).toMatchObject({exportState:'blocked',approvalAuthenticated:true,mediaBytesObserved:true,
+          publicRevisionObserved:true,publicationAuthorized:false,providerCallAuthorized:false})
+        expect(await acceptBlockedSocialHandoff(req,envelope,permit,key)).toEqual(first)
+        const rows=await payload.db.pool.query('SELECT state,attempts,remote_post_id FROM insight_social_exports WHERE post_id=$1',[postId])
+        expect(rows.rows).toEqual([{state:'blocked',attempts:0,remote_post_id:null}])
+        expect(fetcher.mock.calls.map(x=>x[1]?.method)).toEqual(['HEAD','GET','HEAD','GET'])
+      }finally{find.mockRestore();vi.unstubAllGlobals()}
+    })
+    it('rolls back reservation and export if freshness fails before commit',async()=>{
+      const input=approved(await seed())
+      const req=await createLocalReq({},payload)
+      let checks=0
+      await expect(bindBlockedSocialIntent(req,input,()=>{if(++checks===2)throw Error('expired fixture')}))
+        .rejects.toThrow('expired fixture')
+      expect(checks).toBe(2)
+      expect((await payload.db.pool.query('SELECT claim_id FROM insight_social_intents WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
+      expect((await payload.db.pool.query('SELECT id FROM insight_social_exports WHERE post_id=$1',[input.postId])).rows).toHaveLength(0)
     })
 
   })
