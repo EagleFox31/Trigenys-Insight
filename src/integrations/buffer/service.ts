@@ -137,7 +137,7 @@ async function executeBufferOperationUnlocked(
     const [docs, count] = await Promise.all([
       socialQuery<SocialExport>(
         req,
-        `SELECT * FROM insight_social_exports ${where} ORDER BY created_at DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+        `SELECT * FROM insight_social_exports ${where} ORDER BY created_at DESC, id DESC LIMIT ${values.length + 1} OFFSET $${values.length + 2}`,
         [...values, input.limit, (input.page - 1) * input.limit],
       ),
       socialQuery<{ count: string }>(
