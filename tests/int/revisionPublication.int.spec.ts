@@ -470,6 +470,14 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
             id:first.exportId,postId,locale:'fr',channelId:reviewedDocument.channelId,
             channel:null,state:'blocked',bufferPostId:null,bufferStatus:null,
             text:null,sourceURL:null,attempts:0})])
+          // Exercise the unfiltered query as well; its placeholders have a
+          // different numbering. Both calls must remain stored-only.
+          const allInventory=await call('Bearer inventory-fixture',{
+            operation:'buffer-list-posts',page:1,limit:100,refresh:false})
+          expect(allInventory.status).toBe(200)
+          const allPage=await allInventory.json()
+          expect(allPage.docs).toEqual(expect.arrayContaining([
+            expect.objectContaining({id:first.exportId,channelId:reviewedDocument.channelId,state:'blocked'})]))
           expect(fetcher).toHaveBeenCalledTimes(6)
           // Real TCP loopback, existing REST handler and disposable PostgreSQL.
           // Never forward to the real host, never use production credentials.
