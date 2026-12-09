@@ -175,3 +175,42 @@ jobs:
           [[ "$(sql 'SELECT count(*) FROM payload_migrations')" == 19 ]]
           [[ "$(journal_hash)" == "$journal" ]]
           printf 'Payload CLI PASS: only two pending migrations recorded, historical data unchanged, repeat no-op. Synthetic baseline only.\n' >> "$GITHUB_STEP_SUMMARY"
+
+
+      - name: Measure representative synthetic PostgreSQL archive volume
+        shell: bash
+        env:
+          LAB_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          [[ "$LAB_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          src=insight_capacity_lab
+          dst=insight_capacity_restore_lab
+          dump="$RUNNER_TEMP/insight-capacity-lab.dump"
+          trap 'rm -f "$dump"' EXIT
+          docker exec "$LAB_CONTAINER" createdb -U lab "$src"
+          docker exec -i "$LAB_CONTAINER" psql -X -U lab -d "$src" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE synthetic_payload (id integer PRIMARY KEY, payload bytea NOT NULL CHECK(octet_length(payload)=4096));
+          -- Deterministic, poorly compressible data; no real article or customer content.
+          INSERT INTO synthetic_payload
+          SELECT i, decode(string_agg(md5(i::text || ':' || j::text),'' ORDER BY j),'hex')
+          FROM generate_series(1,8192) i CROSS JOIN generate_series(1,256) j
+          GROUP BY i;
+          SQL
+          fingerprint() {
+            docker exec "$LAB_CONTAINER" psql -X -U lab -d "$1" -v ON_ERROR_STOP=1 -At -c "SELECT count(*),sum(octet_length(payload)),encode(sha256(convert_to(string_agg(encode(sha256(payload),'hex'),'' ORDER BY id),'UTF8')),'hex') FROM synthetic_payload"
+          }
+          before="$(fingerprint "$src")"
+          [[ "$before" =~ ^8192\|33554432\|[a-f0-9]{64}$ ]]
+          physical="$(docker exec "$LAB_CONTAINER" psql -X -U lab -d "$src" -v ON_ERROR_STOP=1 -At -c "SELECT pg_total_relation_size('synthetic_payload')")"
+          start="$(date +%s%N)"
+          docker exec "$LAB_CONTAINER" pg_dump -U lab -d "$src" --format=custom --no-owner --no-acl > "$dump"
+          dump_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+          archive_bytes="$(stat -c %s "$dump")"
+          [[ "$archive_bytes" -gt 0 && "$archive_bytes" -le 268435456 ]]
+          docker exec "$LAB_CONTAINER" createdb -U lab "$dst"
+          start="$(date +%s%N)"
+          docker exec -i "$LAB_CONTAINER" pg_restore -U lab -d "$dst" --exit-on-error --no-owner --no-acl < "$dump"
+          restore_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+          [[ "$(fingerprint "$dst")" == "$before" ]]
+          printf 'Synthetic capacity PASS: logical payload 33554432 B; relation %s B; archive %s B; dump %s ms; restore %s ms. No Restic quota or production approval inferred.\n' "$physical" "$archive_bytes" "$dump_ms" "$restore_ms" | tee -a "$GITHUB_STEP_SUMMARY"
