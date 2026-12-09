@@ -459,6 +459,18 @@ describe.skipIf(!lab)('revision publication qualification — Payload/PostgreSQL
           expect(response.headers.get('cache-control')).toBe('no-store')
           expect(await response.json()).toEqual({ok:true,...first})
           expect(fetcher).toHaveBeenCalledTimes(6)
+          // Stored-only inventory exposes the reservation scope, not a
+          // fabricated provider channel, remote receipt or approval.
+          const inventory=await call('Bearer inventory-fixture',{
+            operation:'buffer-list-posts',postId,page:1,limit:100,refresh:false})
+          expect(inventory.status).toBe(200)
+          const page=await inventory.json()
+          expect(page.totalDocs).toBe(1)
+          expect(page.docs).toEqual([expect.objectContaining({
+            id:first.exportId,postId,locale:'fr',channelId:reviewedDocument.channelId,
+            channel:null,state:'blocked',bufferPostId:null,bufferStatus:null,
+            text:null,sourceURL:null,attempts:0})])
+          expect(fetcher).toHaveBeenCalledTimes(6)
           // Real TCP loopback, existing REST handler and disposable PostgreSQL.
           // Never forward to the real host, never use production credentials.
           const server=createServer(async(incoming,outgoing)=>{
