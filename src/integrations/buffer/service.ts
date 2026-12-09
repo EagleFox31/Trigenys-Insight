@@ -1,5 +1,5 @@
 import { selectNamedSocialChannel, adaptTrackedSource } from './channelSelection'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { PayloadRequest } from 'payload'
 import type { Post } from '@/payload-types'
 import { EditorialError } from '@/automation/errors'
@@ -9,6 +9,7 @@ import { socialQuery, summarizeExport, type SocialExport, type SocialRequest } f
 import type { EditorialOperation } from '../../../packages/insight-automation/src/schema'
 import { wakePublicationScheduler } from '@/automation/publicationScheduler'
 import { imageMatches, publicMediaURL, selectSocialAsset } from './socialAsset'
+import { enqueueLegacySocialDraft, assertNoManagedSocialIntent } from './producerFence'
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export async function syncBufferConnection(req: PayloadRequest, client = new BufferClient()) {
@@ -136,7 +137,7 @@ async function executeBufferOperationUnlocked(
     const [docs, count] = await Promise.all([
       socialQuery<SocialExport>(
         req,
-        `SELECT * FROM insight_social_exports ${where} ORDER BY created_at DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+        `SELECT * FROM insight_social_exports ${where} ORDER BY created_at DESC, id DESC LIMIT $${values.length + 1}::bigint OFFSET $${values.length + 2}::bigint`,
         [...values, input.limit, (input.page - 1) * input.limit],
       ),
       socialQuery<{ count: string }>(
@@ -196,16 +197,9 @@ async function executeBufferOperationUnlocked(
       input.socialMediaId,
     )
     const fingerprint = hash(request)
-    const rows = await socialQuery<SocialExport>(
-      req,
-      `INSERT INTO insight_social_exports (id,post_id,idempotency_key,body_hash,state,request)
-      VALUES ($1,$2,$3,$4,'pending-draft',$5::jsonb) ON CONFLICT (idempotency_key) DO UPDATE SET idempotency_key=EXCLUDED.idempotency_key RETURNING *`,
-      [randomUUID(), post.id, input.idempotencyKey, fingerprint, JSON.stringify(request)],
-    )
-    if (rows[0].body_hash !== fingerprint)
-      throw new EditorialError(409, 'social_idempotency_conflict')
+    const row = await enqueueLegacySocialDraft(req,request,input.idempotencyKey,fingerprint)
     // Delivery happens on the next scheduled worker tick. No publication here.
-    return { ok: true, export: summarizeExport(rows[0]) }
+    return { ok: true, export: summarizeExport(row) }
   }
   if (input.operation === 'buffer-update-draft') {
     const rows = await socialQuery<SocialExport>(
@@ -273,6 +267,10 @@ async function executeBufferOperationUnlocked(
       (input.postId !== row.post_id || input.locale !== row.request.locale)
     )
       throw new EditorialError(422, 'social_new_source_requires_reviewed_banner')
+    // This operation already holds the common delivery lock. A legacy draft
+    // must not be reassigned to a scope managed by a durable intention.
+    if(input.postId !== row.post_id || input.locale !== row.request.locale)
+      await assertNoManagedSocialIntent(req.payload.db.pool,input.postId,input.locale,row.request.channel.id)
     const post = await publicPost(req, input.postId, input.locale)
     const request = {
       ...(await socialRequest(

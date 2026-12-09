@@ -54,6 +54,9 @@ jobs:
       - name: Database migration deployment guard tests
         run: pnpm test:deploy-guard
 
+      - name: Insight backup consumer contract tests
+        run: python3 -m unittest discover -s scripts/tests -p test_insight_postgres_backup.py
+
       - name: VPS delivery protocol checks
         run: |
           bash -n deploy/vps/release-receiver.sh

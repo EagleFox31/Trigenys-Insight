@@ -116,6 +116,26 @@ export type BufferPost = {
   assets?: Array<{ id?: string | null; mimeType: string; source: string; thumbnail?: string }>
 }
 const postFields = 'id text status dueAt channelId assets { id mimeType source }'
+// Single payload builder shared by the client and the review-only observer.
+export function draftInput(channelId: string, text: string, imageURL?: string, service?: string, altText?: string) {
+  return {
+      channelId,
+      text,
+      schedulingType: 'automatic',
+      mode: 'addToQueue',
+      saveToDraft: true,
+      needsApproval: false,
+      assets: imageURL
+        ? [{ image: { url: imageURL, ...(altText ? { metadata: { altText } } : {}) } }]
+        : [],
+      ...(service?.toLowerCase() === 'facebook'
+        ? { metadata: { facebook: { type: 'post' } } }
+        : {}),
+      source: 'trigenys-insight',
+      aiAssisted: true,
+    }
+}
+
 export class BufferClient {
   constructor(
     private key = process.env.BUFFER_API_KEY?.trim(),
@@ -272,22 +292,7 @@ export class BufferClient {
     service?: string,
     altText?: string,
   ): Promise<BufferPost> {
-    return this.mutation('createPost', {
-      channelId,
-      text,
-      schedulingType: 'automatic',
-      mode: 'addToQueue',
-      saveToDraft: true,
-      needsApproval: false,
-      assets: imageURL
-        ? [{ image: { url: imageURL, ...(altText ? { metadata: { altText } } : {}) } }]
-        : [],
-      ...(service?.toLowerCase() === 'facebook'
-        ? { metadata: { facebook: { type: 'post' } } }
-        : {}),
-      source: 'trigenys-insight',
-      aiAssisted: true,
-    })
+    return this.mutation('createPost', draftInput(channelId, text, imageURL, service, altText))
   }
   editDraft(
     id: string,
