@@ -68,7 +68,7 @@ export async function socialArticleStatus(req: PayloadRequest, postId: number) {
     ),
     socialQuery<SocialExport>(
       req,
-      'SELECT * FROM insight_social_exports WHERE post_id = $1 ORDER BY created_at DESC LIMIT 20',
+      'SELECT * FROM insight_social_exports WHERE post_id = $1 ORDER BY created_at DESC, id DESC LIMIT 20',
       [postId],
     ),
   ])
@@ -84,6 +84,12 @@ export function summarizeExport(row: SocialExport) {
     postId: row.post_id,
     state: row.state,
     locale: row.request.locale,
+    // Blocked reservations have an exact stored channel ID but no resolved
+    // provider channel. Preserve the observation without fabricating metadata.
+    channelId: row.request.channelId && row.request.channel?.id &&
+      row.request.channelId !== row.request.channel.id
+      ? null
+      : row.request.channelId ?? row.request.channel?.id ?? null,
     channel: row.request.channel ?? null,
     text: row.request.text ?? null,
     imageURL: row.request.imageURL ?? null,
